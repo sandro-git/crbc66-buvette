@@ -6,6 +6,16 @@ import Base from '../layouts/Base.astro';
   <h1 class="mb-1 text-2xl font-bold">Réception de marchandise</h1>
   <p class="mb-4 text-sm text-slate-500">Saisis ce qui entre en stock : livraison, achat en magasin…</p>
 
+  <section id="zone-photo" hidden class="carte mb-4">
+    <label id="btn-photo" class="btn-secondaire flex w-full cursor-pointer items-center justify-center gap-2">
+      <span aria-hidden="true">📷</span> <span id="btn-photo-texte">Lire une facture en photo</span>
+      <input id="photo-facture" type="file" accept="image/*" class="sr-only" />
+    </label>
+    <p class="mt-2 text-xs text-slate-500">
+      La photo est lue par un service d'IA (quelques centimes par lecture) et n'est pas conservée. Tu vérifies tout avant d'enregistrer.
+    </p>
+  </section>
+
   <p id="msg-catalogue" hidden class="mb-4 rounded-xl bg-amber-100 p-3 text-sm text-amber-900"></p>
 
   <section class="carte mb-4 grid gap-3 sm:grid-cols-2">
@@ -51,12 +61,26 @@ import Base from '../layouts/Base.astro';
     </div>
   </dialog>
 
+  <dialog id="facture" class="m-auto w-[calc(100%-2rem)] max-w-lg rounded-2xl p-0 backdrop:bg-black/50">
+    <div class="p-4">
+      <h2 class="mb-1 text-xl font-bold">Lignes lues sur la facture</h2>
+      <p id="facture-entete" class="mb-2 text-sm text-slate-600"></p>
+      <p class="mb-2 text-xs text-slate-500">Corrige le produit ou la quantité si besoin. Les lignes en orange sont à vérifier.</p>
+      <ul id="facture-liste" class="max-h-[55vh] space-y-2 overflow-y-auto"></ul>
+    </div>
+    <div class="flex gap-2 border-t p-3">
+      <button id="facture-annuler" type="button" class="btn-secondaire flex-1">Annuler</button>
+      <button id="facture-appliquer" type="button" class="btn-primaire flex-1">Ajouter à la réception</button>
+    </div>
+  </dialog>
+
   <script>
     import { exigerRole, chargerCatalogue } from '../lib/session';
     import { soumettreReception } from '../lib/file-attente';
     import { supabase } from '../lib/supabase';
     import { echapper, formatDateHeure, formatNombre } from '../lib/format';
     import { toast, messageErreur } from '../lib/ui';
+    import { lectureFactureActive, lireFacture, quantitesParProduit, type FactureLue } from '../lib/facture';
     import type { Catalogue, Produit, Profil } from '../lib/types';
 
     let quantites: Record<string, number> = {};
@@ -208,6 +232,88 @@ import Base from '../layouts/Base.astro';
       }
     }
 
+    // ---------- Lecture de facture par photo ----------
+    let factureLue: FactureLue | null = null;
+
+    function optionsProduits(selection: string | null): string {
+      const groupes = catalogue.familles
+        .map((f) => {
+          const produits = catalogue.produits.filter((p) => p.famille_id === f.id);
+          if (!produits.length) return '';
+          return `<optgroup label="${echapper(f.libelle)}">${produits
+            .map((p) => `<option value="${p.id}"${p.id === selection ? ' selected' : ''}>${echapper(p.nom)} (${echapper(p.unite)})</option>`)
+            .join('')}</optgroup>`;
+        })
+        .join('');
+      return `<option value="">— Ne pas ajouter —</option>${groupes}`;
+    }
+
+    function afficherFacture(f: FactureLue) {
+      const morceaux = [f.fournisseur, f.date_facture ? f.date_facture.split('-').reverse().join('/') : null].filter(Boolean);
+      el('facture-entete').textContent = morceaux.length ? morceaux.join(' · ') : 'Fournisseur et date non lus';
+      el('facture-liste').innerHTML = f.lignes.length
+        ? f.lignes
+            .map((l, i) => {
+              const douteux = l.confiance !== 'haute' || !l.produit_id;
+              return `
+              <li class="rounded-xl border p-2 ${douteux ? 'border-amber-400 bg-amber-50' : 'border-slate-200'}" data-ligne="${i}">
+                <p class="mb-1 text-xs text-slate-500">« ${echapper(l.libelle)} »</p>
+                <div class="flex gap-2">
+                  <select data-produit-facture class="champ min-w-0 flex-1" aria-label="Produit">${optionsProduits(l.produit_id)}</select>
+                  <input data-quantite-facture type="number" inputmode="decimal" min="0" step="any" value="${l.quantite || ''}"
+                    class="champ w-24 text-center" aria-label="Quantité" />
+                </div>
+                ${l.remarque ? `<p class="mt-1 text-xs text-slate-600">${echapper(l.remarque)}</p>` : ''}
+              </li>`;
+            })
+            .join('')
+        : '<li class="text-sm text-slate-500">Aucun article reconnu sur la photo.</li>';
+      el<HTMLDialogElement>('facture').showModal();
+    }
+
+    function appliquerFacture() {
+      if (!factureLue) return;
+      const lignes = [...el('facture-liste').querySelectorAll<HTMLElement>('[data-ligne]')].map((li) => ({
+        produit_id: li.querySelector<HTMLSelectElement>('[data-produit-facture]')!.value || null,
+        quantite: Number(li.querySelector<HTMLInputElement>('[data-quantite-facture]')!.value.replace(',', '.')) || 0,
+      }));
+      const ajouts = quantitesParProduit(lignes);
+      for (const [id, q] of Object.entries(ajouts)) definirQuantite(id, (quantites[id] ?? 0) + q);
+
+      // ouvre les familles concernées pour que la saisie soit visible
+      document.querySelectorAll<HTMLDetailsElement>('#familles details').forEach((d) => {
+        if (d.querySelector(Object.keys(ajouts).map((id) => `input[data-produit="${id}"]`).join(',') || 'x-rien')) d.open = true;
+      });
+      const fournisseur = el<HTMLInputElement>('fournisseur');
+      if (!fournisseur.value.trim() && factureLue.fournisseur) fournisseur.value = factureLue.fournisseur;
+      const note = el<HTMLInputElement>('note');
+      if (!note.value.trim() && factureLue.date_facture) {
+        note.value = `Facture du ${factureLue.date_facture.split('-').reverse().join('/')}`;
+      }
+      el<HTMLDialogElement>('facture').close();
+      const n = Object.keys(ajouts).length;
+      toast(n ? `${n} produit(s) ajouté(s) : vérifie puis enregistre.` : 'Aucun produit ajouté.', 5000);
+      factureLue = null;
+    }
+
+    async function photoChoisie(fichier: File) {
+      if (!navigator.onLine) return toast('La lecture de facture demande du réseau.', 5000);
+      const texte = el('btn-photo-texte');
+      const input = el<HTMLInputElement>('photo-facture');
+      texte.textContent = 'Lecture en cours… (≈ 20 s)';
+      input.disabled = true;
+      try {
+        factureLue = await lireFacture(fichier);
+        afficherFacture(factureLue);
+      } catch (err) {
+        toast(`Lecture impossible : ${messageErreur(err)}`, 7000);
+      } finally {
+        texte.textContent = 'Lire une facture en photo';
+        input.disabled = false;
+        input.value = '';
+      }
+    }
+
     void (async () => {
       profil = await exigerRole(['admin', 'operateur']);
       el<HTMLInputElement>('recu-le').value = maintenantLocal();
@@ -229,6 +335,17 @@ import Base from '../layouts/Base.astro';
 
       afficherCatalogue();
       void chargerHistorique();
+
+      // le bouton photo n'apparaît que si la fonction est déployée et configurée
+      if (navigator.onLine) {
+        void lectureFactureActive().then((actif) => (el('zone-photo').hidden = !actif));
+      }
+      el<HTMLInputElement>('photo-facture').addEventListener('change', (e) => {
+        const fichier = (e.target as HTMLInputElement).files?.[0];
+        if (fichier) void photoChoisie(fichier);
+      });
+      el('facture-annuler').addEventListener('click', () => el<HTMLDialogElement>('facture').close());
+      el('facture-appliquer').addEventListener('click', appliquerFacture);
 
       el('btn-verifier').addEventListener('click', ouvrirRecap);
       el('recap-annuler').addEventListener('click', () => el<HTMLDialogElement>('recap').close());

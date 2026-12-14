@@ -41,6 +41,8 @@ Le premier compte créé devient admin actif ; les suivants sont opérateurs ina
   `file-attente.ts` (IndexedDB + renvoi), `dictee.ts` (analyse de texte dicté, pure, **non branchée** : dictée retirée de l'interface), `csv.ts`, `format.ts`, `ui.ts`.
 - `src/pages/` : `connexion`, `inventaire`, `receptions` (entrées de marchandise, hors ligne), `admin/stock` (stock actuel), `admin/commande` (consommation + suggestion), `admin/calendrier`, `admin/inventaires` (historique + comparaison), `admin/produits` (produits + familles), `admin/equipe`.
 - `src/lib/stock.ts` : calculs de stock purs (testés dans `tests/stock.test.ts`).
+- `supabase/functions/lire-facture/` : Edge Function (Deno) qui lit une photo de facture avec l'API Claude et propose des lignes de réception. `supabase/functions/_shared/facture.ts` : fonctions pures partagées, testées dans `tests/facture.test.ts`. Exclu de `astro check` (imports `npm:` de Deno). Déployée via le MCP Supabase (fichiers `lire-facture/index.ts` + `_shared/facture.ts`, `verify_jwt` activé).
+- `src/lib/facture.ts` : compression de la photo (JPEG, 1568 px max) et appel de la fonction.
 - `src/lib/commande.ts` : consommation, stock actuel (dernier comptage + réceptions depuis), suggestion de commande. Fonctions pures testées dans `tests/commande.test.ts`.
 - `.github/workflows/ping-supabase.yml` : appelle `public.ping()` lundi et jeudi pour éviter la pause Supabase. Sur un dépôt public, GitHub désactive les workflows planifiés après 60 jours sans activité du dépôt : relancer depuis l'onglet Actions si besoin.
 - `public/sw.js` : service worker fait main (HTML réseau d'abord, `/_astro/` cache d'abord). Incrémenter `VERSION` si la liste des pages change.
@@ -52,7 +54,8 @@ Le premier compte créé devient admin actif ; les suivants sont opérateurs ina
 - Aide à la commande : les matchs de la période sont pré-remplis depuis le calendrier (week-ends dont la date est entre les jours des deux inventaires) et restent modifiables, car un inventaire peut être fait avant ou après les matchs du jour.
 - Hors ligne : chaque saisie est écrite en IndexedDB avant l'envoi, retirée après confirmation serveur. Relance au retour réseau, au retour sur l'app et toutes les 30 s. Pas de Background Sync (absent d'iOS).
 - Dictée : **retirée de l'interface le 14/12/2026** à la demande de Sandro (reconnaissance jugée mauvaise : « coca » non reconnu, « coca zéro » confondu avec « coca »). `src/lib/dictee.ts` et ses tests sont conservés pour une reprise éventuelle ; `vocal.ts` (Web Speech) supprimé. Ne pas la réactiver sans accord.
-- `role_courant()` est SECURITY DEFINER exécutable par `authenticated` : voulu (elle ne renvoie que le rôle de l'appelant). L'avertissement du linter Supabase est accepté.
+- Lecture de facture (PR 6) : **payante** (API Anthropic, facturée à l'usage, hors abonnement Claude). Inactive tant que le secret `ANTHROPIC_API_KEY` n'est pas défini dans Supabase (Edge Functions > Secrets) : le bouton photo reste masqué. Modèle `claude-opus-5-5` (effort `low`, sortie structurée, repli automatique en cas de refus), changeable par le secret `MODELE_FACTURE`. Limites : 20 lectures/personne/24 h, 300/mois pour le club (`reserver_lecture_facture()`), journal des tokens dans `lectures_facture` (lecture admin). La photo n'est pas stockée ; rien n'entre en stock sans validation à l'écran. Prévoir aussi une limite de dépense sur la console Anthropic.
+- `role_courant()` est SECURITY DEFINER exécutable par `authenticated` : voulu (elle ne renvoie que le rôle de l'appelant). L'avertissement du linter Supabase est accepté, de même pour `reserver_lecture_facture()` et `terminer_lecture_facture()` (elles ne touchent que les lectures de l'appelant).
 
 ## Commandes
 
