@@ -1,0 +1,74 @@
+---
+import Base from '../layouts/Base.astro';
+---
+
+<Base titre="Connexion" nav={false}>
+  <div class="mx-auto mt-10 max-w-sm">
+    <div class="mb-6 text-center">
+      <img src="/icons/icone.svg" alt="" class="mx-auto mb-3 h-16 w-16" />
+      <h1 class="text-2xl font-bold">Buvette CRBC66</h1>
+      <p class="text-slate-500">Espace équipe buvette</p>
+    </div>
+
+    <p id="msg-inactif" hidden class="mb-4 rounded-xl bg-amber-100 p-3 text-sm text-amber-900">
+      Ton compte existe mais n'est pas encore activé. Demande à l'admin de la buvette de l'activer.
+    </p>
+
+    <form id="form-connexion" class="carte space-y-4">
+      <label class="block">
+        <span class="mb-1 block text-sm font-medium">Email</span>
+        <input name="email" type="email" required autocomplete="username" class="champ" />
+      </label>
+      <label class="block">
+        <span class="mb-1 block text-sm font-medium">Mot de passe</span>
+        <input name="motdepasse" type="password" required autocomplete="current-password" class="champ" />
+      </label>
+      <p id="erreur" hidden class="text-sm text-red-700"></p>
+      <button type="submit" class="btn-primaire w-full">Se connecter</button>
+    </form>
+    <p class="mt-4 text-center text-sm text-slate-500">
+      Mot de passe oublié ? Demande à l'admin de le réinitialiser.
+    </p>
+  </div>
+
+  <script>
+    import { supabase } from '../lib/supabase';
+    import { chargerProfil } from '../lib/session';
+
+    const params = new URLSearchParams(location.search);
+    if (params.get('inactif')) document.getElementById('msg-inactif')!.hidden = false;
+
+    const form = document.getElementById('form-connexion') as HTMLFormElement;
+    const erreur = document.getElementById('erreur')!;
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      erreur.hidden = true;
+      const bouton = form.querySelector('button')!;
+      bouton.disabled = true;
+      const donnees = new FormData(form);
+      const { error } = await supabase.auth.signInWithPassword({
+        email: String(donnees.get('email')).trim(),
+        password: String(donnees.get('motdepasse')),
+      });
+      if (error) {
+        erreur.textContent = navigator.onLine
+          ? 'Email ou mot de passe incorrect.'
+          : 'Pas de réseau : la connexion nécessite internet.';
+        erreur.hidden = false;
+        bouton.disabled = false;
+        return;
+      }
+      const profil = await chargerProfil();
+      if (!profil?.actif) {
+        await supabase.auth.signOut();
+        document.getElementById('msg-inactif')!.hidden = false;
+        bouton.disabled = false;
+        return;
+      }
+      // Retour vers la page demandée (uniquement un chemin interne)
+      const retour = params.get('retour');
+      location.replace(retour && retour.startsWith('/') && !retour.startsWith('//') ? retour : '/');
+    });
+  </script>
+</Base>

@@ -1,0 +1,90 @@
+---
+import '../styles/global.css';
+
+interface Props {
+  titre: string;
+  nav?: boolean; // affiche l'en-tête de navigation (pages connectées)
+}
+
+const { titre, nav = true } = Astro.props;
+---
+
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#7a1f3d" />
+    <meta name="robots" content="noindex, nofollow" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" href="/icons/icone.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/icons/icone-180.png" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <title>{titre} · Buvette CRBC66</title>
+  </head>
+  <body class="min-h-dvh bg-slate-100 text-slate-900 antialiased">
+    {
+      nav && (
+        <header class="sticky top-0 z-20 bg-club text-white shadow">
+          <div class="mx-auto flex max-w-3xl items-center justify-between gap-2 px-4 py-3">
+            <a href="/" class="text-lg font-bold">Buvette CRBC66</a>
+            <div class="flex items-center gap-3 text-sm">
+              <span data-prenom class="opacity-80" />
+              <button id="btn-deconnexion" class="rounded-lg bg-white/15 px-3 py-2">Quitter</button>
+            </div>
+          </div>
+          <nav class="mx-auto flex max-w-3xl gap-1 overflow-x-auto px-2 pb-2 text-sm">
+            <a href="/inventaire/" class="rounded-lg px-3 py-2 whitespace-nowrap hover:bg-white/15">Inventaire</a>
+            <a href="/admin/inventaires/" data-admin-only hidden class="rounded-lg px-3 py-2 whitespace-nowrap hover:bg-white/15">Historique</a>
+            <a href="/admin/produits/" data-admin-only hidden class="rounded-lg px-3 py-2 whitespace-nowrap hover:bg-white/15">Produits</a>
+            <a href="/admin/equipe/" data-admin-only hidden class="rounded-lg px-3 py-2 whitespace-nowrap hover:bg-white/15">Équipe</a>
+          </nav>
+        </header>
+      )
+    }
+
+    <div id="bandeau-reseau" hidden class="bg-amber-100 px-4 py-2 text-center text-sm text-amber-900">
+      Hors ligne : les saisies sont gardées sur le téléphone et seront envoyées au retour du réseau.
+    </div>
+    <div id="bandeau-attente" hidden class="bg-sky-100 px-4 py-2 text-center text-sm text-sky-900">
+      <span id="nb-attente">0</span> inventaire(s) en attente d'envoi.
+      <button id="btn-renvoyer" class="ml-2 font-semibold underline">Renvoyer</button>
+    </div>
+
+    <main class="mx-auto max-w-3xl px-4 py-4 pb-28">
+      <slot />
+    </main>
+
+    <div id="toast" hidden class="fixed inset-x-4 bottom-4 z-50 mx-auto max-w-md rounded-xl bg-slate-900 px-4 py-3 text-center text-white shadow-lg"></div>
+
+    <script>
+      import { deconnexion } from '../lib/session';
+      import { demarrerRelances, listerEnAttente, surMiseAJour, viderFile } from '../lib/file-attente';
+
+      // Service worker : ouverture de l'app sans réseau
+      if ('serviceWorker' in navigator && import.meta.env.PROD) {
+        navigator.serviceWorker.register('/sw.js').catch(() => {});
+      }
+
+      document.getElementById('btn-deconnexion')?.addEventListener('click', () => void deconnexion());
+
+      // Bandeaux réseau et file d'attente
+      const bandeauReseau = document.getElementById('bandeau-reseau')!;
+      const majReseau = () => (bandeauReseau.hidden = navigator.onLine);
+      window.addEventListener('online', majReseau);
+      window.addEventListener('offline', majReseau);
+      majReseau();
+
+      const bandeauAttente = document.getElementById('bandeau-attente')!;
+      const majAttente = async () => {
+        const n = (await listerEnAttente()).length;
+        document.getElementById('nb-attente')!.textContent = String(n);
+        bandeauAttente.hidden = n === 0;
+      };
+      surMiseAJour(() => void majAttente());
+      document.getElementById('btn-renvoyer')?.addEventListener('click', () => void viderFile());
+      void majAttente();
+      demarrerRelances();
+    </script>
+  </body>
+</html>

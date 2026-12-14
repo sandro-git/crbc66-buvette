@@ -1,0 +1,184 @@
+---
+import Base from '../../layouts/Base.astro';
+---
+
+<Base titre="Produits">
+  <div class="mb-4 flex items-center justify-between gap-3">
+    <h1 class="text-2xl font-bold">Produits et prix</h1>
+    <button id="btn-nouveau" class="btn-primaire">+ Produit</button>
+  </div>
+  <p class="mb-4 text-sm text-slate-500">
+    Les alias servent à la dictée (« coca », « bueno »…). Un produit désactivé disparaît de l'inventaire mais reste dans l'historique.
+  </p>
+
+  <div id="liste" class="space-y-3"><p class="py-10 text-center text-slate-500">Chargement…</p></div>
+
+  <dialog id="dlg" class="m-auto w-[calc(100%-2rem)] max-w-lg rounded-2xl p-0 backdrop:bg-black/50">
+    <form id="form" class="space-y-3 p-4">
+      <h2 id="dlg-titre" class="text-xl font-bold">Produit</h2>
+      <input type="hidden" name="id" />
+      <label class="block">
+        <span class="mb-1 block text-sm font-medium">Nom</span>
+        <input name="nom" required maxlength="80" class="champ" />
+      </label>
+      <label class="block">
+        <span class="mb-1 block text-sm font-medium">Famille</span>
+        <select name="famille_id" required class="champ"></select>
+      </label>
+      <div class="grid grid-cols-2 gap-3">
+        <label class="block">
+          <span class="mb-1 block text-sm font-medium">Unité</span>
+          <input name="unite" required maxlength="30" class="champ" placeholder="canette" />
+        </label>
+        <label class="block">
+          <span class="mb-1 block text-sm font-medium">Ordre</span>
+          <input name="ordre" type="number" step="1" class="champ" value="0" />
+        </label>
+        <label class="block">
+          <span class="mb-1 block text-sm font-medium">Prix d'achat (€)</span>
+          <input name="prix_achat" type="number" inputmode="decimal" min="0" step="0.01" required class="champ" />
+        </label>
+        <label class="block">
+          <span class="mb-1 block text-sm font-medium">Prix de vente (€)</span>
+          <input name="prix_vente" type="number" inputmode="decimal" min="0" step="0.01" required class="champ" />
+        </label>
+        <label class="block">
+          <span class="mb-1 block text-sm font-medium">Stock de sécurité</span>
+          <input name="stock_securite" type="number" inputmode="decimal" min="0" step="any" class="champ" value="0" />
+        </label>
+      </div>
+      <label class="block">
+        <span class="mb-1 block text-sm font-medium">Alias pour la dictée (séparés par des virgules)</span>
+        <input name="alias" maxlength="300" class="champ" placeholder="coca, coca cola" />
+      </label>
+      <label class="flex items-center gap-3">
+        <input name="valorisable_don" type="checkbox" class="h-6 w-6" />
+        <span>Peut être déclaré en gratuité</span>
+      </label>
+      <label class="flex items-center gap-3">
+        <input name="actif" type="checkbox" class="h-6 w-6" />
+        <span>Actif (visible dans l'inventaire)</span>
+      </label>
+      <p id="dlg-erreur" hidden class="text-sm text-red-700"></p>
+      <div class="flex gap-2 pt-2">
+        <button type="button" id="dlg-annuler" class="btn-secondaire flex-1">Annuler</button>
+        <button type="submit" class="btn-primaire flex-1">Enregistrer</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script>
+    import { exigerRole, chargerCatalogue } from '../../lib/session';
+    import { supabase } from '../../lib/supabase';
+    import { echapper, formatEuros } from '../../lib/format';
+    import { toast, messageErreur } from '../../lib/ui';
+    import type { Catalogue, Produit } from '../../lib/types';
+
+    let catalogue: Catalogue;
+    const dlg = document.getElementById('dlg') as HTMLDialogElement;
+    const form = document.getElementById('form') as HTMLFormElement;
+    const champ = (nom: string) => form.elements.namedItem(nom) as HTMLInputElement;
+
+    function afficher() {
+      const liste = document.getElementById('liste')!;
+      liste.innerHTML = catalogue.familles
+        .map((f) => {
+          const produits = catalogue.produits.filter((p) => p.famille_id === f.id);
+          return `
+            <section class="carte">
+              <h2 class="mb-2 text-lg font-bold">${echapper(f.libelle)}</h2>
+              ${produits.length ? '' : '<p class="text-sm text-slate-500">Aucun produit.</p>'}
+              <ul class="divide-y">${produits
+                .map(
+                  (p) => `
+                <li>
+                  <button data-id="${p.id}" class="flex w-full items-center justify-between gap-2 py-3 text-left ${p.actif ? '' : 'opacity-50'}">
+                    <span class="min-w-0">
+                      <span class="block truncate font-medium">${echapper(p.nom)}${p.actif ? '' : ' (inactif)'}</span>
+                      <span class="block text-xs text-slate-500">${echapper(p.unite)} · alias : ${echapper(p.alias.join(', ') || '—')}</span>
+                    </span>
+                    <span class="shrink-0 text-right text-sm">
+                      <span class="block">Achat ${formatEuros(p.prix_achat)}</span>
+                      <span class="block font-semibold">Vente ${formatEuros(p.prix_vente)}</span>
+                    </span>
+                  </button>
+                </li>`,
+                )
+                .join('')}</ul>
+            </section>`;
+        })
+        .join('');
+    }
+
+    function ouvrir(p?: Produit) {
+      form.reset();
+      document.getElementById('dlg-erreur')!.hidden = true;
+      document.getElementById('dlg-titre')!.textContent = p ? 'Modifier le produit' : 'Nouveau produit';
+      const familles = form.elements.namedItem('famille_id') as HTMLSelectElement;
+      familles.innerHTML = catalogue.familles.map((f) => `<option value="${f.id}">${echapper(f.libelle)}</option>`).join('');
+      champ('id').value = p?.id ?? '';
+      champ('nom').value = p?.nom ?? '';
+      familles.value = p?.famille_id ?? catalogue.familles[0]?.id ?? '';
+      champ('unite').value = p?.unite ?? 'unité';
+      champ('ordre').value = String(p?.ordre ?? 0);
+      champ('prix_achat').value = p ? String(p.prix_achat) : '';
+      champ('prix_vente').value = p ? String(p.prix_vente) : '';
+      champ('stock_securite').value = String(p?.stock_securite ?? 0);
+      champ('alias').value = p?.alias.join(', ') ?? '';
+      champ('valorisable_don').checked = p?.valorisable_don ?? true;
+      champ('actif').checked = p?.actif ?? true;
+      dlg.showModal();
+    }
+
+    async function recharger() {
+      catalogue = (await chargerCatalogue(true)).catalogue;
+      afficher();
+    }
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const id = champ('id').value;
+      const donnees = {
+        nom: champ('nom').value.trim(),
+        famille_id: (form.elements.namedItem('famille_id') as HTMLSelectElement).value,
+        unite: champ('unite').value.trim(),
+        ordre: Number(champ('ordre').value || 0),
+        prix_achat: Number(champ('prix_achat').value),
+        prix_vente: Number(champ('prix_vente').value),
+        stock_securite: Number(champ('stock_securite').value || 0),
+        alias: champ('alias').value.split(',').map((a) => a.trim().toLowerCase()).filter(Boolean),
+        valorisable_don: champ('valorisable_don').checked,
+        actif: champ('actif').checked,
+      };
+      const { error } = id
+        ? await supabase.from('produits').update(donnees).eq('id', id)
+        : await supabase.from('produits').insert(donnees);
+      if (error) {
+        const erreur = document.getElementById('dlg-erreur')!;
+        erreur.textContent = error.code === '23505' ? 'Ce nom existe déjà dans cette famille.' : messageErreur(error);
+        erreur.hidden = false;
+        return;
+      }
+      dlg.close();
+      toast('Produit enregistré ✔');
+      await recharger();
+    });
+
+    document.getElementById('dlg-annuler')!.addEventListener('click', () => dlg.close());
+    document.getElementById('btn-nouveau')!.addEventListener('click', () => ouvrir());
+    document.getElementById('liste')!.addEventListener('click', (e) => {
+      const id = (e.target as HTMLElement).closest<HTMLElement>('[data-id]')?.dataset.id;
+      const p = catalogue.produits.find((x) => x.id === id);
+      if (p) ouvrir(p);
+    });
+
+    void (async () => {
+      await exigerRole(['admin']);
+      try {
+        await recharger();
+      } catch (err) {
+        document.getElementById('liste')!.innerHTML = `<p class="carte text-red-700">${echapper(messageErreur(err))}</p>`;
+      }
+    })();
+  </script>
+</Base>

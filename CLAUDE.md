@@ -1,0 +1,69 @@
+# CLAUDE.md — Buvette CRBC66
+
+Outil de gestion de la buvette du CRBC66 (club de basket féminin associatif, Canet-en-Roussillon).
+Remplace papier + Excel. Développé et maintenu par une seule personne : rester simple et gratuit.
+
+## Règles de travail
+
+- Interface et commentaires de code en **français**, commentaires modérés (logique des blocs).
+- Code complet et fonctionnel à chaque étape, jamais d'extraits partiels.
+- Avant d'ajouter une dépendance : vérifier version, compatibilité et coût. Signaler tout risque (sécurité, coût, dette).
+- Exports en **CSV** (séparateur `;`, BOM UTF-8), ouvrables dans Google Sheets. Jamais de `.xlsx`.
+- Montants en euros, dates JJ/MM/AAAA.
+- Mobile-first, utilisable à une main, réseau faible au gymnase.
+
+## Stack (versions figées dans package.json)
+
+- Astro 7.5 en **sortie statique** (pas d'adapter Netlify, pas de `@supabase/ssr`). Node >= 22.23.4.
+- TypeScript **6.0.3** : ne pas passer en 7 tant que `@astrojs/check` ne le supporte pas.
+- Tailwind 4 via `@tailwindcss/vite`. Composants maison déclarés avec `@utility` dans `src/styles/global.css`.
+- `@supabase/supabase-js` côté navigateur avec la clé publishable. **Toute la sécurité est dans le RLS.**
+- Vitest pour les fonctions pures (`tests/`).
+- Netlify (offre gratuite) : 300 crédits/mois, 15 par déploiement prod, deploy previews gratuites. Regrouper les mises en prod.
+- Supabase (offre gratuite), projet `crbc66-buvette` (ref `kmqqvncdfkelxtoykyyq`, région eu-west-3). Pause après ~1 semaine d'inactivité.
+
+## Rôles
+
+| Rôle | Accès |
+| --- | --- |
+| admin | tout : catalogue, prix, équipe, historique, suppression, exports |
+| operateur | lit le catalogue, saisit des inventaires, voit seulement ses propres saisies |
+| déclarant (besoin 3) | aucun compte ; uniquement les fonctions RPC `catalogue_dons()` et `declarer_don()` |
+
+Comptes créés par l'admin dans le tableau de bord Supabase (pas d'inscription publique, pas d'email envoyé).
+Le premier compte créé devient admin actif ; les suivants sont opérateurs inactifs, à activer dans `/admin/equipe/`.
+
+## Organisation du code
+
+- `supabase/migrations/` : migrations SQL versionnées (tables, fonctions, RLS). `supabase/seed.sql` : données de départ idempotentes.
+- `supabase/tests/` : tests RLS (bloc DO qui se termine par une exception « BILAN RLS : X/X OK », rien n'est conservé).
+- `src/lib/` : `supabase.ts` (client), `session.ts` (profil, garde de rôle, catalogue avec cache local),
+  `file-attente.ts` (IndexedDB + renvoi), `dictee.ts` (analyse du texte dicté, pure), `vocal.ts` (Web Speech API), `csv.ts`, `format.ts`, `ui.ts`.
+- `src/pages/` : `connexion`, `inventaire`, `admin/inventaires` (historique + comparaison), `admin/produits`, `admin/equipe`.
+- `public/sw.js` : service worker fait main (HTML réseau d'abord, `/_astro/` cache d'abord). Incrémenter `VERSION` si la liste des pages change.
+
+## Principes techniques
+
+- Les inventaires ne se modifient pas : correction = nouvel inventaire (l'admin peut supprimer l'ancien).
+- Écriture via `enregistrer_inventaire()` (SECURITY INVOKER, atomique, idempotente grâce à `client_uuid`).
+- Hors ligne : chaque saisie est écrite en IndexedDB avant l'envoi, retirée après confirmation serveur. Relance au retour réseau, au retour sur l'app et toutes les 30 s. Pas de Background Sync (absent d'iOS).
+- Dictée : voie principale = micro du clavier dans le champ texte ; bouton Web Speech en bonus. Le texte est toujours validé à l'écran (champs surlignés + récapitulatif).
+- `role_courant()` est SECURITY DEFINER exécutable par `authenticated` : voulu (elle ne renvoie que le rôle de l'appelant). L'avertissement du linter Supabase est accepté.
+
+## Commandes
+
+```bash
+npm install
+cp .env.example .env
+npm run dev      # http://localhost:4321
+npm test         # tests Vitest
+npm run build    # astro check + build statique dans dist/
+```
+
+## Feuille de route
+
+1. Besoin 1 (MVP) : inventaire, dictée, hors ligne, historique, comparaison, export CSV. ← fait
+2. Besoin 2 : achats/réceptions, calendrier des matchs, consommation par période, suggestion de commande (règle simple, calcul affiché).
+3. Besoin 3 : déclarants + PIN 6 chiffres haché, page `/don` via QR, RPC `declarer_don()` avec limite de débit, tableau de bord des dons.
+
+Questions encore ouvertes : caisse/TPE importable (besoin 2-3), composition des formules repas (hypothèse : simple ligne valorisée).

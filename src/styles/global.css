@@ -1,0 +1,39 @@
+@import 'tailwindcss';
+
+@theme {
+  --color-club: #7a1f3d;
+  --color-club-clair: #f6e7ec;
+}
+
+/* Cibles tactiles confortables et pas de zoom involontaire sur iOS (police >= 16px) */
+@layer base {
+  html {
+    -webkit-tap-highlight-color: transparent;
+  }
+  input,
+  select,
+  textarea,
+  button {
+    font-size: 16px;
+  }
+}
+
+/* Composants réutilisables (Tailwind 4 : @utility pour pouvoir les combiner avec @apply) */
+@utility btn {
+  @apply inline-flex min-h-12 items-center justify-center gap-2 rounded-xl px-4 font-semibold transition active:scale-95 disabled:opacity-50;
+}
+@utility btn-primaire {
+  @apply btn bg-club text-white;
+}
+@utility btn-secondaire {
+  @apply btn border border-slate-300 bg-white text-slate-800;
+}
+@utility btn-danger {
+  @apply btn bg-red-600 text-white;
+}
+@utility champ {
+  @apply min-h-12 w-full rounded-xl border border-slate-300 bg-white px-3 focus:border-club focus:ring-2 focus:ring-club/30 focus:outline-none;
+}
+@utility carte {
+  @apply rounded-2xl bg-white p-4 shadow-sm;
+}

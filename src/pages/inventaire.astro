@@ -1,0 +1,302 @@
+---
+import Base from '../layouts/Base.astro';
+---
+
+<Base titre="Inventaire">
+  <div class="mb-4 flex items-end justify-between gap-3">
+    <div>
+      <h1 class="text-2xl font-bold">Nouvel inventaire</h1>
+      <p class="text-sm text-slate-500">Compte le stock réel, produit par produit.</p>
+    </div>
+    <select id="lieu" class="champ max-w-[50%]" hidden aria-label="Lieu"></select>
+  </div>
+
+  <p id="msg-catalogue" hidden class="mb-4 rounded-xl bg-amber-100 p-3 text-sm text-amber-900"></p>
+
+  <!-- Dictée : texte libre (micro du clavier ou bouton micro), validé avant remplissage -->
+  <section class="carte mb-4">
+    <label for="texte-dicte" class="mb-1 block font-semibold">Dicter ou taper</label>
+    <p class="mb-2 text-sm text-slate-500">
+      Exemple : « Coca 24, Kinder Bueno 12 ». Astuce : touche micro du clavier du téléphone.
+    </p>
+    <textarea id="texte-dicte" rows="2" class="champ py-2" placeholder="Coca 24, Kinder Bueno 12"></textarea>
+    <div class="mt-2 flex gap-2">
+      <button id="btn-micro" type="button" class="btn-secondaire" hidden>🎤 Écouter</button>
+      <button id="btn-analyser" type="button" class="btn-primaire flex-1">Remplir les quantités</button>
+    </div>
+    <div id="resultat-dictee" hidden class="mt-3 space-y-2 text-sm"></div>
+  </section>
+
+  <div id="familles" class="space-y-3">
+    <p class="py-10 text-center text-slate-500">Chargement du catalogue…</p>
+  </div>
+
+  <section class="carte mt-4">
+    <label for="note" class="mb-1 block font-semibold">Note (facultatif)</label>
+    <input id="note" maxlength="500" class="champ" placeholder="Ex. : 2 Coca abîmés" />
+  </section>
+
+  <!-- Barre d'action fixe, accessible au pouce -->
+  <div class="fixed inset-x-0 bottom-0 z-10 border-t border-slate-200 bg-white/95 px-4 py-3 backdrop-blur">
+    <div class="mx-auto flex max-w-3xl items-center gap-3">
+      <p class="text-sm text-slate-600"><strong id="nb-comptes">0</strong> / <span id="nb-total">0</span> comptés</p>
+      <button id="btn-verifier" type="button" class="btn-primaire flex-1" disabled>Vérifier et enregistrer</button>
+    </div>
+  </div>
+
+  <!-- Récapitulatif avant envoi -->
+  <dialog id="recap" class="m-auto w-[calc(100%-2rem)] max-w-lg rounded-2xl p-0 backdrop:bg-black/50">
+    <div class="p-4">
+      <h2 class="mb-2 text-xl font-bold">Vérifie avant d'enregistrer</h2>
+      <p id="recap-alerte" hidden class="mb-3 rounded-xl bg-amber-100 p-3 text-sm text-amber-900"></p>
+      <ul id="recap-liste" class="max-h-[50vh] divide-y overflow-y-auto text-sm"></ul>
+    </div>
+    <div class="flex gap-2 border-t p-3">
+      <button id="recap-annuler" type="button" class="btn-secondaire flex-1">Modifier</button>
+      <button id="recap-valider" type="button" class="btn-primaire flex-1">Enregistrer</button>
+    </div>
+  </dialog>
+
+  <script>
+    import { exigerRole, chargerCatalogue } from '../lib/session';
+    import { soumettreInventaire } from '../lib/file-attente';
+    import { analyserDictee } from '../lib/dictee';
+    import { ecouter, vocalDisponible } from '../lib/vocal';
+    import { echapper, formatNombre } from '../lib/format';
+    import { toast, messageErreur } from '../lib/ui';
+    import type { Catalogue, Produit } from '../lib/types';
+
+    const CLE_BROUILLON = 'crbc66.brouillon-inventaire';
+
+    // Quantités saisies : absence de clé = produit non compté
+    let quantites: Record<string, number> = {};
+    let catalogue: Catalogue;
+
+    const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+
+    function sauverBrouillon() {
+      localStorage.setItem(
+        CLE_BROUILLON,
+        JSON.stringify({ quantites, texte: el<HTMLTextAreaElement>('texte-dicte').value, note: el<HTMLInputElement>('note').value }),
+      );
+    }
+
+    function majCompteur() {
+      const n = Object.keys(quantites).length;
+      el('nb-comptes').textContent = String(n);
+      el<HTMLButtonElement>('btn-verifier').disabled = n === 0;
+    }
+
+    function definirQuantite(produitId: string, valeur: number | null, depuisDictee = false) {
+      const input = document.querySelector<HTMLInputElement>(`input[data-produit="${produitId}"]`);
+      if (valeur === null || Number.isNaN(valeur)) {
+        delete quantites[produitId];
+        if (input) input.value = '';
+      } else {
+        const v = Math.max(0, Math.round(valeur * 100) / 100);
+        quantites[produitId] = v;
+        if (input && input.value !== String(v)) input.value = String(v);
+      }
+      if (input) {
+        input.classList.toggle('ring-4', depuisDictee);
+        input.classList.toggle('ring-amber-300', depuisDictee);
+      }
+      majCompteur();
+      sauverBrouillon();
+    }
+
+    function ligneProduit(p: Produit): string {
+      return `
+        <li class="flex items-center gap-2 py-2">
+          <div class="min-w-0 flex-1">
+            <p class="truncate font-medium">${echapper(p.nom)}</p>
+            <p class="text-xs text-slate-500">${echapper(p.unite)}</p>
+          </div>
+          <button type="button" data-moins="${p.id}" class="h-12 w-12 rounded-xl bg-slate-200 text-2xl font-bold active:bg-slate-300" aria-label="Moins un ${echapper(p.nom)}">−</button>
+          <input data-produit="${p.id}" type="number" inputmode="decimal" min="0" step="any"
+            class="h-12 w-20 rounded-xl border border-slate-300 text-center text-lg font-semibold" aria-label="Quantité ${echapper(p.nom)}" />
+          <button type="button" data-plus="${p.id}" class="h-12 w-12 rounded-xl bg-club text-2xl font-bold text-white active:opacity-80" aria-label="Plus un ${echapper(p.nom)}">+</button>
+        </li>`;
+    }
+
+    function afficherCatalogue() {
+      const conteneur = el('familles');
+      conteneur.innerHTML = catalogue.familles
+        .map((f) => {
+          const produits = catalogue.produits.filter((p) => p.famille_id === f.id);
+          if (!produits.length) return '';
+          return `
+            <details open class="carte">
+              <summary class="cursor-pointer text-lg font-bold">${echapper(f.libelle)}
+                <span class="text-sm font-normal text-slate-500">(${produits.length})</span></summary>
+              <ul class="mt-2 divide-y">${produits.map(ligneProduit).join('')}</ul>
+            </details>`;
+        })
+        .join('');
+      el('nb-total').textContent = String(catalogue.produits.length);
+
+      // Délégation d'événements : boutons +/− et saisie directe
+      conteneur.addEventListener('click', (e) => {
+        const cible = (e.target as HTMLElement).closest('button');
+        if (!cible) return;
+        const plus = cible.dataset.plus;
+        const moins = cible.dataset.moins;
+        if (plus) definirQuantite(plus, (quantites[plus] ?? 0) + 1);
+        if (moins) definirQuantite(moins, Math.max(0, (quantites[moins] ?? 0) - 1));
+      });
+      conteneur.addEventListener('input', (e) => {
+        const input = e.target as HTMLInputElement;
+        const id = input.dataset.produit;
+        if (!id) return;
+        definirQuantite(id, input.value === '' ? null : Number(input.value.replace(',', '.')));
+      });
+      conteneur.addEventListener('focusin', (e) => {
+        const input = e.target as HTMLInputElement;
+        if (input.dataset.produit) input.select();
+      });
+    }
+
+    function appliquerDictee() {
+      const texte = el<HTMLTextAreaElement>('texte-dicte').value;
+      const zone = el('resultat-dictee');
+      if (!texte.trim()) return;
+      const res = analyserDictee(texte, catalogue.produits);
+      const nom = (id: string) => catalogue.produits.find((p) => p.id === id)?.nom ?? id;
+      for (const c of res.correspondances) definirQuantite(c.produitId, c.quantite, true);
+      zone.hidden = false;
+      zone.innerHTML = `
+        ${res.correspondances.length
+          ? `<p class="font-semibold text-emerald-700">Rempli (surligné en jaune, à vérifier) :</p>
+             <ul class="list-disc pl-5">${res.correspondances
+               .map((c) => `<li>${echapper(nom(c.produitId))} : <strong>${formatNombre(c.quantite)}</strong></li>`)
+               .join('')}</ul>`
+          : ''}
+        ${res.nonReconnus.length
+          ? `<p class="font-semibold text-red-700">Non reconnu, à saisir à la main :</p>
+             <ul class="list-disc pl-5">${res.nonReconnus.map((t) => `<li>${echapper(t)}</li>`).join('')}</ul>`
+          : ''}`;
+    }
+
+    function ouvrirRecap() {
+      const comptes = catalogue.produits.filter((p) => p.id in quantites);
+      const manquants = catalogue.produits.length - comptes.length;
+      const alerte = el('recap-alerte');
+      alerte.hidden = manquants === 0;
+      alerte.textContent = `${manquants} produit(s) non compté(s) : ils ne seront pas enregistrés. Mets 0 si le stock est vide.`;
+      el('recap-liste').innerHTML = comptes
+        .map(
+          (p) =>
+            `<li class="flex justify-between py-2"><span>${echapper(p.nom)}</span><strong>${formatNombre(quantites[p.id]!)} ${echapper(p.unite)}</strong></li>`,
+        )
+        .join('');
+      el<HTMLDialogElement>('recap').showModal();
+    }
+
+    async function enregistrer() {
+      const bouton = el<HTMLButtonElement>('recap-valider');
+      bouton.disabled = true;
+      try {
+        const texte = el<HTMLTextAreaElement>('texte-dicte').value.trim();
+        const note = el<HTMLInputElement>('note').value.trim();
+        const resultat = await soumettreInventaire({
+          lieu_id: el<HTMLSelectElement>('lieu').value,
+          lignes: Object.entries(quantites).map(([produit_id, quantite]) => ({ produit_id, quantite })),
+          compte_le: new Date().toISOString(),
+          texte_dicte: texte || null,
+          note: note || null,
+        });
+        el<HTMLDialogElement>('recap').close();
+        if (resultat === 'erreur') {
+          toast("Refusé par le serveur. L'inventaire reste en attente : préviens l'admin.", 6000);
+          return;
+        }
+        toast(resultat === 'envoye' ? 'Inventaire enregistré ✔' : 'Pas de réseau : inventaire gardé, envoi automatique plus tard.', 5000);
+        // Remise à zéro de l'écran
+        localStorage.removeItem(CLE_BROUILLON);
+        quantites = {};
+        document.querySelectorAll<HTMLInputElement>('input[data-produit]').forEach((i) => {
+          i.value = '';
+          i.classList.remove('ring-4', 'ring-amber-300');
+        });
+        el<HTMLTextAreaElement>('texte-dicte').value = '';
+        el<HTMLInputElement>('note').value = '';
+        el('resultat-dictee').hidden = true;
+        majCompteur();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      } catch (err) {
+        toast(`Erreur : ${messageErreur(err)}`, 6000);
+      } finally {
+        bouton.disabled = false;
+      }
+    }
+
+    async function init() {
+      await exigerRole(['admin', 'operateur']);
+      try {
+        const { catalogue: c, horsLigne } = await chargerCatalogue();
+        catalogue = c;
+        if (horsLigne) {
+          const msg = el('msg-catalogue');
+          msg.textContent = 'Hors ligne : catalogue de la dernière connexion.';
+          msg.hidden = false;
+        }
+      } catch (err) {
+        el('familles').innerHTML = `<p class="carte text-red-700">Impossible de charger le catalogue : ${echapper(messageErreur(err))}</p>`;
+        return;
+      }
+
+      // Lieu : sélecteur visible seulement s'il y en a plusieurs
+      const lieu = el<HTMLSelectElement>('lieu');
+      lieu.innerHTML = catalogue.lieux.map((l) => `<option value="${l.id}">${echapper(l.nom)}</option>`).join('');
+      lieu.hidden = catalogue.lieux.length < 2;
+
+      afficherCatalogue();
+
+      // Restauration du brouillon (page fermée par erreur)
+      const brouillon = localStorage.getItem(CLE_BROUILLON);
+      if (brouillon) {
+        const b = JSON.parse(brouillon) as { quantites: Record<string, number>; texte: string; note: string };
+        el<HTMLTextAreaElement>('texte-dicte').value = b.texte ?? '';
+        el<HTMLInputElement>('note').value = b.note ?? '';
+        for (const [id, q] of Object.entries(b.quantites ?? {})) {
+          if (catalogue.produits.some((p) => p.id === id)) definirQuantite(id, q);
+        }
+        if (Object.keys(quantites).length) toast('Saisie en cours restaurée.');
+      }
+      majCompteur();
+
+      el('btn-analyser').addEventListener('click', appliquerDictee);
+      el('texte-dicte').addEventListener('input', sauverBrouillon);
+      el('note').addEventListener('input', sauverBrouillon);
+      el('btn-verifier').addEventListener('click', ouvrirRecap);
+      el('recap-annuler').addEventListener('click', () => el<HTMLDialogElement>('recap').close());
+      el('recap-valider').addEventListener('click', () => void enregistrer());
+
+      // Bouton micro du navigateur, seulement si l'API existe
+      if (vocalDisponible()) {
+        const micro = el<HTMLButtonElement>('btn-micro');
+        micro.hidden = false;
+        micro.addEventListener('click', async () => {
+          micro.disabled = true;
+          micro.textContent = '🎤 J’écoute…';
+          try {
+            const texte = await ecouter().promesse;
+            if (texte) {
+              const zone = el<HTMLTextAreaElement>('texte-dicte');
+              zone.value = zone.value.trim() ? `${zone.value.trim()}, ${texte}` : texte;
+              sauverBrouillon();
+              appliquerDictee();
+            }
+          } catch (err) {
+            toast(messageErreur(err), 6000);
+          } finally {
+            micro.disabled = false;
+            micro.textContent = '🎤 Écouter';
+          }
+        });
+      }
+    }
+
+    void init();
+  </script>
+</Base>
