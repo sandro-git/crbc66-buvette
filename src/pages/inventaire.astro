@@ -13,20 +13,6 @@ import Base from '../layouts/Base.astro';
 
   <p id="msg-catalogue" hidden class="mb-4 rounded-xl bg-amber-100 p-3 text-sm text-amber-900"></p>
 
-  <!-- Dictée : texte libre (micro du clavier ou bouton micro), validé avant remplissage -->
-  <section class="carte mb-4">
-    <label for="texte-dicte" class="mb-1 block font-semibold">Dicter ou taper</label>
-    <p class="mb-2 text-sm text-slate-500">
-      Exemple : « Coca 24, Kinder Bueno 12 ». Astuce : touche micro du clavier du téléphone.
-    </p>
-    <textarea id="texte-dicte" rows="2" class="champ py-2" placeholder="Coca 24, Kinder Bueno 12"></textarea>
-    <div class="mt-2 flex gap-2">
-      <button id="btn-micro" type="button" class="btn-secondaire" hidden>🎤 Écouter</button>
-      <button id="btn-analyser" type="button" class="btn-primaire flex-1">Remplir les quantités</button>
-    </div>
-    <div id="resultat-dictee" hidden class="mt-3 space-y-2 text-sm"></div>
-  </section>
-
   <div id="familles" class="space-y-3">
     <p class="py-10 text-center text-slate-500">Chargement du catalogue…</p>
   </div>
@@ -60,8 +46,6 @@ import Base from '../layouts/Base.astro';
   <script>
     import { exigerRole, chargerCatalogue } from '../lib/session';
     import { soumettreInventaire } from '../lib/file-attente';
-    import { analyserDictee } from '../lib/dictee';
-    import { ecouter, vocalDisponible } from '../lib/vocal';
     import { echapper, formatNombre } from '../lib/format';
     import { toast, messageErreur } from '../lib/ui';
     import type { Catalogue, Produit } from '../lib/types';
@@ -77,7 +61,7 @@ import Base from '../layouts/Base.astro';
     function sauverBrouillon() {
       localStorage.setItem(
         CLE_BROUILLON,
-        JSON.stringify({ quantites, texte: el<HTMLTextAreaElement>('texte-dicte').value, note: el<HTMLInputElement>('note').value }),
+        JSON.stringify({ quantites, note: el<HTMLInputElement>('note').value }),
       );
     }
 
@@ -87,7 +71,7 @@ import Base from '../layouts/Base.astro';
       el<HTMLButtonElement>('btn-verifier').disabled = n === 0;
     }
 
-    function definirQuantite(produitId: string, valeur: number | null, depuisDictee = false) {
+    function definirQuantite(produitId: string, valeur: number | null) {
       const input = document.querySelector<HTMLInputElement>(`input[data-produit="${produitId}"]`);
       if (valeur === null || Number.isNaN(valeur)) {
         delete quantites[produitId];
@@ -96,10 +80,6 @@ import Base from '../layouts/Base.astro';
         const v = Math.max(0, Math.round(valeur * 100) / 100);
         quantites[produitId] = v;
         if (input && input.value !== String(v)) input.value = String(v);
-      }
-      if (input) {
-        input.classList.toggle('ring-4', depuisDictee);
-        input.classList.toggle('ring-amber-300', depuisDictee);
       }
       majCompteur();
       sauverBrouillon();
@@ -156,27 +136,6 @@ import Base from '../layouts/Base.astro';
       });
     }
 
-    function appliquerDictee() {
-      const texte = el<HTMLTextAreaElement>('texte-dicte').value;
-      const zone = el('resultat-dictee');
-      if (!texte.trim()) return;
-      const res = analyserDictee(texte, catalogue.produits);
-      const nom = (id: string) => catalogue.produits.find((p) => p.id === id)?.nom ?? id;
-      for (const c of res.correspondances) definirQuantite(c.produitId, c.quantite, true);
-      zone.hidden = false;
-      zone.innerHTML = `
-        ${res.correspondances.length
-          ? `<p class="font-semibold text-emerald-700">Rempli (surligné en jaune, à vérifier) :</p>
-             <ul class="list-disc pl-5">${res.correspondances
-               .map((c) => `<li>${echapper(nom(c.produitId))} : <strong>${formatNombre(c.quantite)}</strong></li>`)
-               .join('')}</ul>`
-          : ''}
-        ${res.nonReconnus.length
-          ? `<p class="font-semibold text-red-700">Non reconnu, à saisir à la main :</p>
-             <ul class="list-disc pl-5">${res.nonReconnus.map((t) => `<li>${echapper(t)}</li>`).join('')}</ul>`
-          : ''}`;
-    }
-
     function ouvrirRecap() {
       const comptes = catalogue.produits.filter((p) => p.id in quantites);
       const manquants = catalogue.produits.length - comptes.length;
@@ -196,13 +155,12 @@ import Base from '../layouts/Base.astro';
       const bouton = el<HTMLButtonElement>('recap-valider');
       bouton.disabled = true;
       try {
-        const texte = el<HTMLTextAreaElement>('texte-dicte').value.trim();
         const note = el<HTMLInputElement>('note').value.trim();
         const resultat = await soumettreInventaire({
           lieu_id: el<HTMLSelectElement>('lieu').value,
           lignes: Object.entries(quantites).map(([produit_id, quantite]) => ({ produit_id, quantite })),
           compte_le: new Date().toISOString(),
-          texte_dicte: texte || null,
+          texte_dicte: null,
           note: note || null,
         });
         el<HTMLDialogElement>('recap').close();
@@ -216,11 +174,8 @@ import Base from '../layouts/Base.astro';
         quantites = {};
         document.querySelectorAll<HTMLInputElement>('input[data-produit]').forEach((i) => {
           i.value = '';
-          i.classList.remove('ring-4', 'ring-amber-300');
         });
-        el<HTMLTextAreaElement>('texte-dicte').value = '';
         el<HTMLInputElement>('note').value = '';
-        el('resultat-dictee').hidden = true;
         majCompteur();
         window.scrollTo({ top: 0, behavior: 'smooth' });
       } catch (err) {
@@ -255,8 +210,7 @@ import Base from '../layouts/Base.astro';
       // Restauration du brouillon (page fermée par erreur)
       const brouillon = localStorage.getItem(CLE_BROUILLON);
       if (brouillon) {
-        const b = JSON.parse(brouillon) as { quantites: Record<string, number>; texte: string; note: string };
-        el<HTMLTextAreaElement>('texte-dicte').value = b.texte ?? '';
+        const b = JSON.parse(brouillon) as { quantites: Record<string, number>; note: string };
         el<HTMLInputElement>('note').value = b.note ?? '';
         for (const [id, q] of Object.entries(b.quantites ?? {})) {
           if (catalogue.produits.some((p) => p.id === id)) definirQuantite(id, q);
@@ -265,36 +219,11 @@ import Base from '../layouts/Base.astro';
       }
       majCompteur();
 
-      el('btn-analyser').addEventListener('click', appliquerDictee);
-      el('texte-dicte').addEventListener('input', sauverBrouillon);
       el('note').addEventListener('input', sauverBrouillon);
       el('btn-verifier').addEventListener('click', ouvrirRecap);
       el('recap-annuler').addEventListener('click', () => el<HTMLDialogElement>('recap').close());
       el('recap-valider').addEventListener('click', () => void enregistrer());
 
-      // Bouton micro du navigateur, seulement si l'API existe
-      if (vocalDisponible()) {
-        const micro = el<HTMLButtonElement>('btn-micro');
-        micro.hidden = false;
-        micro.addEventListener('click', async () => {
-          micro.disabled = true;
-          micro.textContent = '🎤 J’écoute…';
-          try {
-            const texte = await ecouter().promesse;
-            if (texte) {
-              const zone = el<HTMLTextAreaElement>('texte-dicte');
-              zone.value = zone.value.trim() ? `${zone.value.trim()}, ${texte}` : texte;
-              sauverBrouillon();
-              appliquerDictee();
-            }
-          } catch (err) {
-            toast(messageErreur(err), 6000);
-          } finally {
-            micro.disabled = false;
-            micro.textContent = '🎤 Écouter';
-          }
-        });
-      }
     }
 
     void init();
