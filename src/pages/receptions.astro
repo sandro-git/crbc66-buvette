@@ -1,0 +1,248 @@
+---
+import Base from '../layouts/Base.astro';
+---
+
+<Base titre="Réceptions">
+  <h1 class="mb-1 text-2xl font-bold">Réception de marchandise</h1>
+  <p class="mb-4 text-sm text-slate-500">Saisis ce qui entre en stock : livraison, achat en magasin…</p>
+
+  <p id="msg-catalogue" hidden class="mb-4 rounded-xl bg-amber-100 p-3 text-sm text-amber-900"></p>
+
+  <section class="carte mb-4 grid gap-3 sm:grid-cols-2">
+    <label class="block">
+      <span class="mb-1 block text-sm font-medium">Reçu le</span>
+      <input id="recu-le" type="datetime-local" required class="champ" />
+    </label>
+    <label class="block">
+      <span class="mb-1 block text-sm font-medium">Fournisseur (facultatif)</span>
+      <input id="fournisseur" maxlength="100" class="champ" placeholder="Ex. : Metro" />
+    </label>
+    <select id="lieu" class="champ sm:col-span-2" hidden aria-label="Lieu"></select>
+  </section>
+
+  <div id="familles" class="space-y-3"><p class="py-10 text-center text-slate-500">Chargement du catalogue…</p></div>
+
+  <section class="carte mt-4">
+    <label for="note" class="mb-1 block font-semibold">Note (facultatif)</label>
+    <input id="note" maxlength="500" class="champ" placeholder="Ex. : facture n° 1234" />
+  </section>
+
+  <section class="mt-6">
+    <h2 class="mb-2 text-lg font-bold">Dernières réceptions</h2>
+    <ul id="historique" class="space-y-3"></ul>
+  </section>
+
+  <div class="fixed inset-x-0 bottom-0 z-10 border-t border-slate-200 bg-white/95 px-4 py-3 backdrop-blur">
+    <div class="mx-auto flex max-w-3xl items-center gap-3">
+      <p class="text-sm text-slate-600"><strong id="nb-lignes">0</strong> produit(s)</p>
+      <button id="btn-verifier" type="button" class="btn-primaire flex-1" disabled>Vérifier et enregistrer</button>
+    </div>
+  </div>
+
+  <dialog id="recap" class="m-auto w-[calc(100%-2rem)] max-w-lg rounded-2xl p-0 backdrop:bg-black/50">
+    <div class="p-4">
+      <h2 class="mb-2 text-xl font-bold">Vérifie la réception</h2>
+      <p id="recap-entete" class="mb-2 text-sm text-slate-600"></p>
+      <ul id="recap-liste" class="max-h-[50vh] divide-y overflow-y-auto text-sm"></ul>
+    </div>
+    <div class="flex gap-2 border-t p-3">
+      <button id="recap-annuler" type="button" class="btn-secondaire flex-1">Modifier</button>
+      <button id="recap-valider" type="button" class="btn-primaire flex-1">Enregistrer</button>
+    </div>
+  </dialog>
+
+  <script>
+    import { exigerRole, chargerCatalogue } from '../lib/session';
+    import { soumettreReception } from '../lib/file-attente';
+    import { supabase } from '../lib/supabase';
+    import { echapper, formatDateHeure, formatNombre } from '../lib/format';
+    import { toast, messageErreur } from '../lib/ui';
+    import type { Catalogue, Produit, Profil } from '../lib/types';
+
+    let quantites: Record<string, number> = {};
+    let catalogue: Catalogue;
+    let profil: Profil;
+
+    const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+
+    /** Valeur par défaut du champ date-heure : maintenant, heure locale */
+    function maintenantLocal(): string {
+      const d = new Date();
+      d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+      return d.toISOString().slice(0, 16);
+    }
+
+    function definirQuantite(id: string, valeur: number | null) {
+      const input = document.querySelector<HTMLInputElement>(`input[data-produit="${id}"]`);
+      if (valeur === null || Number.isNaN(valeur) || valeur <= 0) {
+        delete quantites[id];
+        if (input && valeur !== null && valeur <= 0) input.value = '';
+      } else {
+        quantites[id] = Math.round(valeur * 100) / 100;
+        if (input && input.value !== String(quantites[id])) input.value = String(quantites[id]);
+      }
+      const n = Object.keys(quantites).length;
+      el('nb-lignes').textContent = String(n);
+      el<HTMLButtonElement>('btn-verifier').disabled = n === 0;
+    }
+
+    function ligneProduit(p: Produit): string {
+      return `
+        <li class="flex items-center gap-2 py-2">
+          <div class="min-w-0 flex-1">
+            <p class="truncate font-medium">${echapper(p.nom)}</p>
+            <p class="text-xs text-slate-500">${echapper(p.unite)}</p>
+          </div>
+          <button type="button" data-moins="${p.id}" class="h-12 w-12 rounded-xl bg-slate-200 text-2xl font-bold" aria-label="Moins un ${echapper(p.nom)}">−</button>
+          <input data-produit="${p.id}" type="number" inputmode="decimal" min="0" step="any"
+            class="h-12 w-20 rounded-xl border border-slate-300 text-center text-lg font-semibold" aria-label="Quantité reçue ${echapper(p.nom)}" />
+          <button type="button" data-plus="${p.id}" class="h-12 w-12 rounded-xl bg-club text-2xl font-bold text-white" aria-label="Plus un ${echapper(p.nom)}">+</button>
+        </li>`;
+    }
+
+    function afficherCatalogue() {
+      const conteneur = el('familles');
+      conteneur.innerHTML = catalogue.familles
+        .map((f) => {
+          const produits = catalogue.produits.filter((p) => p.famille_id === f.id);
+          if (!produits.length) return '';
+          return `
+            <details class="carte">
+              <summary class="cursor-pointer text-lg font-bold">${echapper(f.libelle)}
+                <span class="text-sm font-normal text-slate-500">(${produits.length})</span></summary>
+              <ul class="mt-2 divide-y">${produits.map(ligneProduit).join('')}</ul>
+            </details>`;
+        })
+        .join('');
+      conteneur.addEventListener('click', (e) => {
+        const b = (e.target as HTMLElement).closest('button');
+        if (!b) return;
+        if (b.dataset.plus) definirQuantite(b.dataset.plus, (quantites[b.dataset.plus] ?? 0) + 1);
+        if (b.dataset.moins) definirQuantite(b.dataset.moins, (quantites[b.dataset.moins] ?? 0) - 1);
+      });
+      conteneur.addEventListener('input', (e) => {
+        const input = e.target as HTMLInputElement;
+        if (input.dataset.produit) {
+          definirQuantite(input.dataset.produit, input.value === '' ? null : Number(input.value.replace(',', '.')));
+        }
+      });
+    }
+
+    async function chargerHistorique() {
+      const zone = el('historique');
+      const { data, error } = await supabase
+        .from('receptions')
+        .select('id, recu_le, fournisseur, note, profils(prenom), reception_lignes(produit_id, quantite)')
+        .order('recu_le', { ascending: false })
+        .limit(20);
+      if (error) {
+        zone.innerHTML = navigator.onLine ? `<li class="carte text-red-700">${echapper(messageErreur(error))}</li>` : '';
+        return;
+      }
+      if (!data?.length) {
+        zone.innerHTML = '<li class="carte text-sm text-slate-500">Aucune réception pour le moment.</li>';
+        return;
+      }
+      const nom = (id: string) => catalogue.produits.find((p) => p.id === id)?.nom ?? 'Produit inactif';
+      zone.innerHTML = data
+        .map(
+          (r) => `
+          <li class="carte" data-id="${r.id}">
+            <p class="font-semibold">${formatDateHeure(r.recu_le)}${r.fournisseur ? ` · ${echapper(r.fournisseur)}` : ''}</p>
+            <p class="text-sm text-slate-500">${echapper((r.profils as unknown as { prenom: string } | null)?.prenom ?? '')}</p>
+            <ul class="mt-1 text-sm">${r.reception_lignes
+              .map((l) => `<li>${echapper(nom(l.produit_id))} : <strong>${formatNombre(Number(l.quantite))}</strong></li>`)
+              .join('')}</ul>
+            ${r.note ? `<p class="mt-1 text-sm italic">${echapper(r.note)}</p>` : ''}
+            ${profil.role === 'admin' ? '<button data-supprimer class="btn-danger mt-2 w-full">Supprimer</button>' : ''}
+          </li>`,
+        )
+        .join('');
+    }
+
+    function ouvrirRecap() {
+      const recu = el<HTMLInputElement>('recu-le').value;
+      el('recap-entete').textContent = `Reçu le ${recu ? formatDateHeure(new Date(recu).toISOString()) : '?'}${
+        el<HTMLInputElement>('fournisseur').value.trim() ? ` · ${el<HTMLInputElement>('fournisseur').value.trim()}` : ''
+      }`;
+      el('recap-liste').innerHTML = catalogue.produits
+        .filter((p) => p.id in quantites)
+        .map(
+          (p) =>
+            `<li class="flex justify-between py-2"><span>${echapper(p.nom)}</span><strong>${formatNombre(quantites[p.id]!)} ${echapper(p.unite)}</strong></li>`,
+        )
+        .join('');
+      el<HTMLDialogElement>('recap').showModal();
+    }
+
+    async function enregistrer() {
+      const bouton = el<HTMLButtonElement>('recap-valider');
+      bouton.disabled = true;
+      try {
+        const recu = el<HTMLInputElement>('recu-le').value;
+        const resultat = await soumettreReception({
+          lieu_id: el<HTMLSelectElement>('lieu').value,
+          lignes: Object.entries(quantites).map(([produit_id, quantite]) => ({ produit_id, quantite })),
+          recu_le: recu ? new Date(recu).toISOString() : new Date().toISOString(),
+          fournisseur: el<HTMLInputElement>('fournisseur').value.trim() || null,
+          note: el<HTMLInputElement>('note').value.trim() || null,
+        });
+        el<HTMLDialogElement>('recap').close();
+        if (resultat === 'erreur') {
+          toast("Refusé par le serveur. La réception reste en attente : préviens l'admin.", 6000);
+          return;
+        }
+        toast(resultat === 'envoye' ? 'Réception enregistrée ✔' : 'Pas de réseau : réception gardée, envoi automatique plus tard.', 5000);
+        quantites = {};
+        document.querySelectorAll<HTMLInputElement>('input[data-produit]').forEach((i) => (i.value = ''));
+        el<HTMLInputElement>('note').value = '';
+        el<HTMLInputElement>('fournisseur').value = '';
+        el<HTMLInputElement>('recu-le').value = maintenantLocal();
+        definirQuantite('', null);
+        if (resultat === 'envoye') await chargerHistorique();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      } catch (err) {
+        toast(`Erreur : ${messageErreur(err)}`, 6000);
+      } finally {
+        bouton.disabled = false;
+      }
+    }
+
+    void (async () => {
+      profil = await exigerRole(['admin', 'operateur']);
+      el<HTMLInputElement>('recu-le').value = maintenantLocal();
+      el<HTMLInputElement>('recu-le').max = maintenantLocal();
+      try {
+        const { catalogue: c, horsLigne } = await chargerCatalogue();
+        catalogue = c;
+        if (horsLigne) {
+          el('msg-catalogue').textContent = 'Hors ligne : catalogue de la dernière connexion.';
+          el('msg-catalogue').hidden = false;
+        }
+      } catch (err) {
+        el('familles').innerHTML = `<p class="carte text-red-700">Impossible de charger le catalogue : ${echapper(messageErreur(err))}</p>`;
+        return;
+      }
+      const lieu = el<HTMLSelectElement>('lieu');
+      lieu.innerHTML = catalogue.lieux.map((l) => `<option value="${l.id}">${echapper(l.nom)}</option>`).join('');
+      lieu.hidden = catalogue.lieux.length < 2;
+
+      afficherCatalogue();
+      void chargerHistorique();
+
+      el('btn-verifier').addEventListener('click', ouvrirRecap);
+      el('recap-annuler').addEventListener('click', () => el<HTMLDialogElement>('recap').close());
+      el('recap-valider').addEventListener('click', () => void enregistrer());
+      el('historique').addEventListener('click', async (e) => {
+        const b = (e.target as HTMLElement).closest('[data-supprimer]');
+        if (!b) return;
+        const id = b.closest<HTMLElement>('[data-id]')!.dataset.id!;
+        if (!confirm('Supprimer définitivement cette réception ?')) return;
+        const { error } = await supabase.from('receptions').delete().eq('id', id);
+        if (error) return toast(`Erreur : ${messageErreur(error)}`);
+        toast('Réception supprimée');
+        await chargerHistorique();
+      });
+    })();
+  </script>
+</Base>
