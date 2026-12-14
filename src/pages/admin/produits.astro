@@ -13,6 +13,16 @@ import Base from '../../layouts/Base.astro';
 
   <div id="liste" class="space-y-3"><p class="py-10 text-center text-slate-500">Chargement…</p></div>
 
+  <!-- Gestion des familles : libellé, ordre d'affichage, ajout, suppression si vide -->
+  <section class="carte mt-6">
+    <h2 class="mb-2 text-lg font-bold">Familles</h2>
+    <ul id="familles" class="space-y-2"></ul>
+    <form id="form-famille" class="mt-3 flex gap-2">
+      <input name="libelle" required maxlength="40" class="champ flex-1" placeholder="Nouvelle famille" aria-label="Nouvelle famille" />
+      <button type="submit" class="btn-primaire">Ajouter</button>
+    </form>
+  </section>
+
   <dialog id="dlg" class="m-auto w-[calc(100%-2rem)] max-w-lg rounded-2xl p-0 backdrop:bg-black/50">
     <form id="form" class="space-y-3 p-4">
       <h2 id="dlg-titre" class="text-xl font-bold">Produit</h2>
@@ -130,10 +140,67 @@ import Base from '../../layouts/Base.astro';
       dlg.showModal();
     }
 
+    function afficherFamilles() {
+      document.getElementById('familles')!.innerHTML = catalogue.familles
+        .map((f) => {
+          const nb = catalogue.produits.filter((p) => p.famille_id === f.id).length;
+          return `
+          <li class="flex items-center gap-2" data-famille="${f.id}">
+            <input data-champ="libelle" value="${echapper(f.libelle)}" maxlength="40" class="champ flex-1" aria-label="Libellé" />
+            <input data-champ="ordre" type="number" step="1" value="${f.ordre}" class="champ w-16 text-center" aria-label="Ordre" />
+            <button data-action="enregistrer" class="btn-secondaire px-3" aria-label="Enregistrer">✔</button>
+            <button data-action="supprimer" class="btn-secondaire px-3 disabled:opacity-30" ${nb ? 'disabled title="Famille non vide"' : ''} aria-label="Supprimer">✕</button>
+          </li>`;
+        })
+        .join('');
+    }
+
     async function recharger() {
       catalogue = (await chargerCatalogue(true)).catalogue;
       afficher();
+      afficherFamilles();
     }
+
+    // Code technique de famille dérivé du libellé (unique en base)
+    const versCode = (libelle: string) =>
+      libelle
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_|_$/g, '') || `famille_${Date.now()}`;
+
+    document.getElementById('form-famille')!.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const f = e.target as HTMLFormElement;
+      const libelle = (f.elements.namedItem('libelle') as HTMLInputElement).value.trim();
+      const ordre = Math.max(0, ...catalogue.familles.map((x) => x.ordre)) + 1;
+      const { error } = await supabase.from('familles').insert({ libelle, code: versCode(libelle), ordre });
+      if (error) return toast(error.code === '23505' ? 'Cette famille existe déjà.' : `Erreur : ${messageErreur(error)}`);
+      f.reset();
+      toast('Famille ajoutée ✔');
+      await recharger();
+    });
+
+    document.getElementById('familles')!.addEventListener('click', async (e) => {
+      const bouton = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-action]');
+      if (!bouton) return;
+      const li = bouton.closest<HTMLElement>('[data-famille]')!;
+      const id = li.dataset.famille!;
+      if (bouton.dataset.action === 'enregistrer') {
+        const libelle = li.querySelector<HTMLInputElement>('[data-champ="libelle"]')!.value.trim();
+        const ordre = Number(li.querySelector<HTMLInputElement>('[data-champ="ordre"]')!.value || 0);
+        const { error } = await supabase.from('familles').update({ libelle, ordre }).eq('id', id);
+        if (error) return toast(`Erreur : ${messageErreur(error)}`);
+        toast('Famille enregistrée ✔');
+      } else {
+        if (!confirm('Supprimer cette famille vide ?')) return;
+        const { error } = await supabase.from('familles').delete().eq('id', id);
+        if (error) return toast(error.code === '23503' ? 'Famille non vide : déplace d’abord ses produits.' : `Erreur : ${messageErreur(error)}`);
+        toast('Famille supprimée');
+      }
+      await recharger();
+    });
 
     form.addEventListener('submit', async (e) => {
       e.preventDefault();

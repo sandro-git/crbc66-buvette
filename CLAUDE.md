@@ -39,8 +39,10 @@ Le premier compte créé devient admin actif ; les suivants sont opérateurs ina
 - `supabase/tests/` : tests RLS (bloc DO qui se termine par une exception « BILAN RLS : X/X OK », rien n'est conservé).
 - `src/lib/` : `supabase.ts` (client), `session.ts` (profil, garde de rôle, catalogue avec cache local),
   `file-attente.ts` (IndexedDB + renvoi), `dictee.ts` (analyse de texte dicté, pure, **non branchée** : dictée retirée de l'interface), `csv.ts`, `format.ts`, `ui.ts`.
-- `src/pages/` : `connexion`, `inventaire`, `receptions` (entrées de marchandise, hors ligne), `admin/commande` (consommation + suggestion), `admin/calendrier`, `admin/inventaires` (historique + comparaison), `admin/produits`, `admin/equipe`.
+- `src/pages/` : `connexion`, `inventaire`, `receptions` (entrées de marchandise, hors ligne), `admin/stock` (stock actuel), `admin/commande` (consommation + suggestion), `admin/calendrier`, `admin/inventaires` (historique + comparaison), `admin/produits` (produits + familles), `admin/equipe`.
+- `src/lib/stock.ts` : calculs de stock purs (testés dans `tests/stock.test.ts`).
 - `src/lib/commande.ts` : consommation, stock actuel (dernier comptage + réceptions depuis), suggestion de commande. Fonctions pures testées dans `tests/commande.test.ts`.
+- `.github/workflows/ping-supabase.yml` : appelle `public.ping()` lundi et jeudi pour éviter la pause Supabase. Sur un dépôt public, GitHub désactive les workflows planifiés après 60 jours sans activité du dépôt : relancer depuis l'onglet Actions si besoin.
 - `public/sw.js` : service worker fait main (HTML réseau d'abord, `/_astro/` cache d'abord). Incrémenter `VERSION` si la liste des pages change.
 
 ## Principes techniques

@@ -1,0 +1,112 @@
+---
+import Base from '../../layouts/Base.astro';
+---
+
+<Base titre="Stock actuel">
+  <h1 class="mb-1 text-2xl font-bold">Stock actuel</h1>
+  <p class="mb-4 text-sm text-slate-500">
+    Dernière quantité comptée pour chaque produit actif. En rouge : sous le stock de sécurité.
+  </p>
+
+  <section id="resume" hidden class="carte mb-4 grid grid-cols-2 gap-3 text-center"></section>
+  <div id="liste" class="space-y-3"><p class="py-10 text-center text-slate-500">Chargement…</p></div>
+  <button id="btn-csv" hidden class="btn-secondaire mt-4 w-full">Export CSV du stock</button>
+
+  <script>
+    import { exigerRole, chargerCatalogue } from '../../lib/session';
+    import { supabase } from '../../lib/supabase';
+    import { dernierComptageParProduit, type InventaireStock } from '../../lib/stock';
+    import { echapper, formatDateHeure, formatEuros, formatNombre } from '../../lib/format';
+    import { nombreCsv, telechargerCsv, versCsv } from '../../lib/csv';
+    import { messageErreur } from '../../lib/ui';
+
+    const liste = document.getElementById('liste')!;
+
+    void (async () => {
+      await exigerRole(['admin']);
+      try {
+        const { catalogue } = await chargerCatalogue();
+        // Les 50 derniers inventaires suffisent pour retrouver le dernier comptage de chaque produit
+        const { data, error } = await supabase
+          .from('inventaires')
+          .select('compte_le, inventaire_lignes(produit_id, quantite)')
+          .order('compte_le', { ascending: false })
+          .limit(50);
+        if (error) throw error;
+        const inventaires: InventaireStock[] = (data ?? []).map((i) => ({
+          compte_le: i.compte_le,
+          lignes: i.inventaire_lignes.map((l) => ({ produit_id: l.produit_id, quantite: Number(l.quantite) })),
+        }));
+        const stock = dernierComptageParProduit(inventaires);
+
+        // Lignes enrichies : quantité, valeur, alerte stock de sécurité
+        const lignes = catalogue.produits.map((p) => {
+          const s = stock.get(p.id);
+          return {
+            produit: p,
+            famille: catalogue.familles.find((f) => f.id === p.famille_id)?.libelle ?? '',
+            quantite: s?.quantite ?? null,
+            compte_le: s?.compte_le ?? null,
+            valeur: s ? s.quantite * p.prix_achat : 0,
+            alerte: s ? s.quantite < p.stock_securite : false,
+          };
+        });
+
+        const total = lignes.reduce((t, l) => t + l.valeur, 0);
+        const alertes = lignes.filter((l) => l.alerte).length;
+        const resume = document.getElementById('resume')!;
+        resume.hidden = false;
+        resume.innerHTML = `
+          <div><p class="text-sm text-slate-500">Valeur au prix d'achat</p><p class="text-xl font-bold">${formatEuros(total)}</p></div>
+          <div><p class="text-sm text-slate-500">Sous le stock de sécurité</p><p class="text-xl font-bold ${alertes ? 'text-red-700' : ''}">${alertes}</p></div>`;
+
+        liste.innerHTML = catalogue.familles
+          .map((f) => {
+            const lf = lignes.filter((l) => l.produit.famille_id === f.id);
+            if (!lf.length) return '';
+            return `
+              <section class="carte">
+                <h2 class="mb-2 text-lg font-bold">${echapper(f.libelle)}</h2>
+                <ul class="divide-y">${lf
+                  .map(
+                    (l) => `
+                  <li class="flex items-center justify-between gap-2 py-2 ${l.alerte ? 'text-red-700' : ''}">
+                    <span class="min-w-0">
+                      <span class="block truncate font-medium">${echapper(l.produit.nom)}</span>
+                      <span class="block text-xs text-slate-500">${l.compte_le ? `compté le ${formatDateHeure(l.compte_le)}` : 'jamais compté'}${l.produit.stock_securite ? ` · sécurité ${formatNombre(l.produit.stock_securite)}` : ''}</span>
+                    </span>
+                    <span class="shrink-0 text-right">
+                      <span class="block text-lg font-bold">${l.quantite === null ? '—' : formatNombre(l.quantite)}</span>
+                      <span class="block text-xs text-slate-500">${formatEuros(l.valeur)}</span>
+                    </span>
+                  </li>`,
+                  )
+                  .join('')}</ul>
+              </section>`;
+          })
+          .join('');
+
+        const btn = document.getElementById('btn-csv')!;
+        btn.hidden = false;
+        btn.addEventListener('click', () => {
+          const csv = versCsv(
+            ['Famille', 'Produit', 'Unité', 'Quantité', 'Compté le', 'Stock de sécurité', 'Prix achat (€)', 'Valeur achat (€)'],
+            lignes.map((l) => [
+              l.famille,
+              l.produit.nom,
+              l.produit.unite,
+              l.quantite === null ? '' : nombreCsv(l.quantite),
+              l.compte_le ? formatDateHeure(l.compte_le) : '',
+              nombreCsv(l.produit.stock_securite),
+              nombreCsv(l.produit.prix_achat),
+              nombreCsv(Math.round(l.valeur * 100) / 100),
+            ]),
+          );
+          telechargerCsv(`stock_${new Date().toISOString().slice(0, 10)}.csv`, csv);
+        });
+      } catch (err) {
+        liste.innerHTML = `<p class="carte text-red-700">${echapper(messageErreur(err))}</p>`;
+      }
+    })();
+  </script>
+</Base>
