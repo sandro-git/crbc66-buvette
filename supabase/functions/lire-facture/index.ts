@@ -50,6 +50,7 @@ const SchemaFacture = z.object({
       libelle: z.string(),
       code_produit: z.string().nullable(),
       quantite: z.number(),
+      prix_unitaire: z.number().nullable(),
       confiance: z.enum(['haute', 'moyenne', 'basse']),
       remarque: z.string().nullable(),
     }),
@@ -64,6 +65,7 @@ Règles :
 - libelle : le texte de la ligne tel qu'il est écrit.
 - code_produit : le code (P1, P2…) du produit du catalogue qui correspond, ou null si aucun ne correspond vraiment. N'invente jamais de code.
 - quantite : la quantité exprimée dans l'unité du produit du catalogue. Convertis les colis : « 2 x pack 24 canettes » avec l'unité « canette » donne 48. Si l'unité du catalogue est le pack, garde le nombre de packs.
+- prix_unitaire : le prix TTC payé pour UNE unité du catalogue, en euros (montant TTC de la ligne divisé par la quantite ci-dessus). Si seul le HT figure, applique le taux de TVA indiqué sur la facture. null si illisible.
 - confiance : « haute » si le produit et la quantité sont sûrs, « moyenne » si une conversion ou une lecture est incertaine, « basse » sinon.
 - remarque : une phrase courte en français pour expliquer une conversion ou un doute, sinon null.
 - fournisseur : le nom de l'enseigne ou du fournisseur, sinon null.

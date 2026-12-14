@@ -22,17 +22,18 @@ describe('normaliserLignes', () => {
   it('traduit les codes et rejette les codes inventés', () => {
     const lignes = normaliserLignes(
       [
-        { libelle: 'COCA 24X33', code_produit: 'p1', quantite: 48, confiance: 'haute', remarque: null },
-        { libelle: 'CHIPS', code_produit: 'P99', quantite: 3, confiance: 'moyenne', remarque: null },
+        { libelle: 'COCA 24X33', code_produit: 'p1', quantite: 48, prix_unitaire: 0.4567, confiance: 'haute', remarque: null },
+        { libelle: 'CHIPS', code_produit: 'P99', quantite: 3, prix_unitaire: null, confiance: 'moyenne', remarque: null },
       ],
       codes,
     );
-    expect(lignes[0]).toMatchObject({ produit_id: 'uuid-coca', quantite: 48 });
+    expect(lignes[0]).toMatchObject({ produit_id: 'uuid-coca', quantite: 48, prix_unitaire: 0.46 });
     expect(lignes[1]!.produit_id).toBeNull();
   });
   it('met à zéro les quantités aberrantes', () => {
-    const [l] = normaliserLignes([{ libelle: 'X', code_produit: 'P2', quantite: -4, confiance: 'haute', remarque: null }], codes);
+    const [l] = normaliserLignes([{ libelle: 'X', code_produit: 'P2', quantite: -4, prix_unitaire: -2, confiance: 'haute', remarque: null }], codes);
     expect(l!.quantite).toBe(0);
+    expect(l!.prix_unitaire).toBeNull();
   });
 });
 

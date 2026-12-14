@@ -15,6 +15,7 @@ export interface LigneBrute {
   libelle: string;
   code_produit: string | null;
   quantite: number;
+  prix_unitaire: number | null;
   confiance: Confiance;
   remarque: string | null;
 }
@@ -24,6 +25,7 @@ export interface LigneLue {
   libelle: string;
   produit_id: string | null;
   quantite: number;
+  prix_unitaire: number | null; // € TTC payés pour une unité du catalogue
   confiance: Confiance;
   remarque: string | null;
 }
@@ -48,10 +50,12 @@ export function normaliserLignes(brutes: LigneBrute[], codes: Map<string, string
   return brutes
     .map((l) => {
       const q = Number(l.quantite);
+      const prix = Number(l.prix_unitaire);
       return {
         libelle: String(l.libelle ?? '').slice(0, 200),
         produit_id: l.code_produit ? (codes.get(l.code_produit.trim().toUpperCase()) ?? null) : null,
         quantite: Number.isFinite(q) && q > 0 && q < 100000 ? Math.round(q * 100) / 100 : 0,
+        prix_unitaire: l.prix_unitaire !== null && Number.isFinite(prix) && prix > 0 && prix < 10000 ? Math.round(prix * 100) / 100 : null,
         confiance: (['haute', 'moyenne', 'basse'] as const).includes(l.confiance) ? l.confiance : 'basse',
         remarque: l.remarque ? String(l.remarque).slice(0, 300) : null,
       };

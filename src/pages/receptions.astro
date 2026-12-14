@@ -78,7 +78,7 @@ import Base from '../layouts/Base.astro';
     import { exigerRole, chargerCatalogue } from '../lib/session';
     import { soumettreReception } from '../lib/file-attente';
     import { supabase } from '../lib/supabase';
-    import { echapper, formatDateHeure, formatNombre } from '../lib/format';
+    import { echapper, formatDateHeure, formatEuros, formatNombre } from '../lib/format';
     import { toast, messageErreur } from '../lib/ui';
     import { lectureFactureActive, lireFacture, quantitesParProduit, type FactureLue } from '../lib/facture';
     import type { Catalogue, Produit, Profil } from '../lib/types';
@@ -273,6 +273,7 @@ import Base from '../layouts/Base.astro';
                     class="champ w-24 text-center" aria-label="Quantité" />
                 </div>
                 ${l.remarque ? `<p class="mt-1 text-xs text-slate-600">${echapper(l.remarque)}</p>` : ''}
+                ${blocPrix(l)}
                 ${!l.produit_id ? `<p class="mt-1 text-xs font-medium text-amber-800">Pas trouvé dans le catalogue${
                   profil.role === 'admin' ? ' : choisis un produit ou « Créer ce produit ».' : " : il sera noté dans la réception pour l'admin."
                 }</p>` : ''}
@@ -284,6 +285,12 @@ import Base from '../layouts/Base.astro';
                       .join('')}</select>
                     <input data-nouveau-unite class="champ w-28" maxlength="30" value="unité" aria-label="Unité" />
                   </div>
+                  <div class="flex gap-2">
+                    <label class="min-w-0 flex-1 text-xs">Prix d'achat (€ / unité)
+                      <input data-nouveau-achat type="number" inputmode="decimal" min="0" step="0.01" class="champ" value="${l.prix_unitaire ?? ''}" /></label>
+                    <label class="min-w-0 flex-1 text-xs">Prix de vente (€)
+                      <input data-nouveau-vente type="number" inputmode="decimal" min="0" step="0.01" class="champ" placeholder="à fixer" /></label>
+                  </div>
                   <button type="button" data-creer class="btn-primaire w-full">Créer et sélectionner</button>
                 </div>
               </li>`;
@@ -291,6 +298,21 @@ import Base from '../layouts/Base.astro';
             .join('')
         : '<li class="text-sm text-slate-500">Aucun article reconnu sur la photo.</li>';
       el<HTMLDialogElement>('facture').showModal();
+    }
+
+    /** Prix lu sur la facture ; l'admin peut reporter ce prix d'achat dans le catalogue */
+    function blocPrix(l: FactureLue['lignes'][number]): string {
+      if (l.prix_unitaire === null) return '';
+      const prix = `${formatEuros(l.prix_unitaire)} / unité`;
+      const actuel = catalogue.produits.find((p) => p.id === l.produit_id)?.prix_achat;
+      if (profil.role !== 'admin' || !l.produit_id) return `<p class="mt-1 text-xs text-slate-600">Prix lu : ${prix}</p>`;
+      if (actuel !== undefined && Math.abs(Number(actuel) - l.prix_unitaire) < 0.005) {
+        return `<p class="mt-1 text-xs text-slate-600">Prix lu : ${prix} (identique au catalogue)</p>`;
+      }
+      return `<label class="mt-1 flex items-start gap-2 text-xs">
+          <input type="checkbox" data-maj-prix data-prix="${l.prix_unitaire}" class="mt-0.5 h-4 w-4"${l.confiance === 'haute' ? ' checked' : ''} />
+          <span>Mettre à jour le prix d'achat : ${prix}${actuel !== undefined ? ` (catalogue : ${formatEuros(Number(actuel))})` : ''}</span>
+        </label>`;
     }
 
     /** Nom proposé pour un nouveau produit : libellé de facture débarrassé des codes et majuscules */
@@ -307,10 +329,19 @@ import Base from '../layouts/Base.astro';
       const unite = li.querySelector<HTMLInputElement>('[data-nouveau-unite]')!.value.trim() || 'unité';
       if (!nom || !famille_id) return toast('Nom et famille obligatoires.');
       const libelle = factureLue?.lignes[Number(li.dataset.ligne)]?.libelle.trim().toLowerCase();
+      const prixAchat = Number(li.querySelector<HTMLInputElement>('[data-nouveau-achat]')!.value.replace(',', '.')) || 0;
+      const prixVente = Number(li.querySelector<HTMLInputElement>('[data-nouveau-vente]')!.value.replace(',', '.')) || 0;
       bouton.disabled = true;
       const { data, error } = await supabase
         .from('produits')
-        .insert({ nom, famille_id, unite, alias: libelle && libelle !== nom.toLowerCase() ? [libelle] : [] })
+        .insert({
+          nom,
+          famille_id,
+          unite,
+          prix_achat: Math.round(prixAchat * 100) / 100,
+          prix_vente: Math.round(prixVente * 100) / 100,
+          alias: libelle && libelle !== nom.toLowerCase() ? [libelle] : [],
+        })
         .select('id, famille_id, nom, alias, unite, prix_achat, prix_vente, stock_securite, valorisable_don, actif, ordre')
         .single();
       bouton.disabled = false;
@@ -327,10 +358,10 @@ import Base from '../layouts/Base.astro';
       li.querySelector<HTMLElement>('[data-creation]')!.hidden = true;
       li.classList.remove('border-amber-400', 'bg-amber-50');
       li.classList.add('border-slate-200');
-      toast(`« ${nom} » créé. Pense à renseigner ses prix dans Admin > Produits.`, 6000);
+      toast(prixVente ? `« ${nom} » créé.` : `« ${nom} » créé. Pense à fixer son prix de vente dans Admin > Produits.`, 6000);
     }
 
-    function appliquerFacture() {
+    async function appliquerFacture() {
       if (!factureLue) return;
       const lignes = [...el('facture-liste').querySelectorAll<HTMLElement>('[data-ligne]')].map((li) => {
         const valeur = li.querySelector<HTMLSelectElement>('[data-produit-facture]')!.value;
@@ -341,6 +372,24 @@ import Base from '../layouts/Base.astro';
         };
       });
       const ignorees = lignes.filter((l) => !l.produit_id && l.libelle).map((l) => l.libelle);
+
+      // prix d'achat cochés par l'admin (appliqués au produit choisi sur la ligne)
+      const majPrix = new Map<string, number>();
+      el('facture-liste').querySelectorAll<HTMLInputElement>('[data-maj-prix]:checked').forEach((c) => {
+        const id = c.closest('li')!.querySelector<HTMLSelectElement>('[data-produit-facture]')!.value;
+        if (id && id !== '__nouveau__') majPrix.set(id, Number(c.dataset.prix));
+      });
+      let prixMisAJour = 0;
+      for (const [id, prix] of majPrix) {
+        const { error } = await supabase.from('produits').update({ prix_achat: prix }).eq('id', id);
+        if (error) {
+          toast(`Prix non mis à jour : ${messageErreur(error)}`, 6000);
+          continue;
+        }
+        const produit = catalogue.produits.find((p) => p.id === id);
+        if (produit) produit.prix_achat = prix;
+        prixMisAJour++;
+      }
       const ajouts = quantitesParProduit(lignes);
       for (const [id, q] of Object.entries(ajouts)) definirQuantite(id, (quantites[id] ?? 0) + q);
 
@@ -360,7 +409,8 @@ import Base from '../layouts/Base.astro';
       note.value = morceaux.filter(Boolean).join(' · ').slice(0, 500);
       el<HTMLDialogElement>('facture').close();
       const n = Object.keys(ajouts).length;
-      toast(n ? `${n} produit(s) ajouté(s) : vérifie puis enregistre.` : 'Aucun produit ajouté.', 5000);
+      const texteprix = prixMisAJour ? ` ${prixMisAJour} prix d'achat mis à jour.` : '';
+      toast((n ? `${n} produit(s) ajouté(s) : vérifie puis enregistre.` : 'Aucun produit ajouté.') + texteprix, 6000);
       factureLue = null;
     }
 
@@ -414,7 +464,7 @@ import Base from '../layouts/Base.astro';
         if (fichier) void photoChoisie(fichier);
       });
       el('facture-annuler').addEventListener('click', () => el<HTMLDialogElement>('facture').close());
-      el('facture-appliquer').addEventListener('click', appliquerFacture);
+      el('facture-appliquer').addEventListener('click', () => void appliquerFacture());
       el('facture-liste').addEventListener('change', (e) => {
         const sel = (e.target as HTMLElement).closest<HTMLSelectElement>('[data-produit-facture]');
         if (sel) sel.closest('li')!.querySelector<HTMLElement>('[data-creation]')!.hidden = sel.value !== '__nouveau__';
