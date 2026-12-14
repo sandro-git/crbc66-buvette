@@ -1,0 +1,80 @@
+---
+import Base from '../../layouts/Base.astro';
+---
+
+<Base titre="Équipe">
+  <h1 class="mb-2 text-2xl font-bold">Équipe buvette</h1>
+  <details class="carte mb-4 text-sm">
+    <summary class="cursor-pointer font-semibold">Ajouter une personne</summary>
+    <ol class="mt-2 list-decimal space-y-1 pl-5 text-slate-700">
+      <li>Dans le tableau de bord Supabase : Authentication › Users › Add user › Create new user.</li>
+      <li>Saisis son email et un mot de passe, coche « Auto Confirm User ».</li>
+      <li>La personne apparaît ici, inactive : choisis son rôle et active-la.</li>
+      <li>Pour un mot de passe oublié : même écran Supabase, menu de l'utilisateur.</li>
+    </ol>
+  </details>
+
+  <ul id="liste" class="space-y-3"><li class="py-10 text-center text-slate-500">Chargement…</li></ul>
+
+  <script>
+    import { exigerRole } from '../../lib/session';
+    import { supabase } from '../../lib/supabase';
+    import { echapper } from '../../lib/format';
+    import { toast, messageErreur } from '../../lib/ui';
+    import type { Profil } from '../../lib/types';
+
+    let moi: Profil;
+
+    async function charger() {
+      const { data, error } = await supabase.from('profils').select('id, prenom, role, actif').order('prenom');
+      const liste = document.getElementById('liste')!;
+      if (error) {
+        liste.innerHTML = `<li class="carte text-red-700">${echapper(messageErreur(error))}</li>`;
+        return;
+      }
+      liste.innerHTML = (data as Profil[])
+        .map((p) => {
+          const estMoi = p.id === moi.id;
+          return `
+          <li class="carte space-y-3" data-id="${p.id}">
+            <div class="flex items-center gap-2">
+              <input data-champ="prenom" value="${echapper(p.prenom)}" maxlength="40" class="champ flex-1" aria-label="Prénom" />
+              ${estMoi ? '<span class="text-xs text-slate-500">(toi)</span>' : ''}
+            </div>
+            <div class="flex items-center gap-3">
+              <select data-champ="role" class="champ flex-1" ${estMoi ? 'disabled' : ''} aria-label="Rôle">
+                <option value="operateur" ${p.role === 'operateur' ? 'selected' : ''}>Opérateur</option>
+                <option value="admin" ${p.role === 'admin' ? 'selected' : ''}>Admin</option>
+              </select>
+              <label class="flex items-center gap-2">
+                <input data-champ="actif" type="checkbox" class="h-6 w-6" ${p.actif ? 'checked' : ''} ${estMoi ? 'disabled' : ''} />
+                Actif
+              </label>
+            </div>
+            <button data-enregistrer class="btn-secondaire w-full">Enregistrer</button>
+          </li>`;
+        })
+        .join('');
+    }
+
+    document.getElementById('liste')!.addEventListener('click', async (e) => {
+      const bouton = (e.target as HTMLElement).closest('[data-enregistrer]');
+      if (!bouton) return;
+      const li = bouton.closest<HTMLElement>('[data-id]')!;
+      const valeur = (c: string) => li.querySelector<HTMLInputElement>(`[data-champ="${c}"]`)!;
+      const maj: Partial<Profil> = { prenom: valeur('prenom').value.trim() };
+      // On ne se retire pas soi-même les droits admin
+      if (li.dataset.id !== moi.id) {
+        maj.role = valeur('role').value as Profil['role'];
+        maj.actif = valeur('actif').checked;
+      }
+      const { error } = await supabase.from('profils').update(maj).eq('id', li.dataset.id!);
+      toast(error ? `Erreur : ${messageErreur(error)}` : 'Enregistré ✔');
+    });
+
+    void (async () => {
+      moi = await exigerRole(['admin']);
+      await charger();
+    })();
+  </script>
+</Base>

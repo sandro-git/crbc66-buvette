@@ -1,0 +1,229 @@
+---
+import Base from '../../layouts/Base.astro';
+---
+
+<Base titre="Historique">
+  <h1 class="mb-1 text-2xl font-bold">Historique des inventaires</h1>
+  <p class="mb-4 text-sm text-slate-500">Coche deux inventaires pour les comparer. Valeurs calculées aux prix d'achat actuels.</p>
+
+  <section id="comparaison" hidden class="carte mb-4"></section>
+
+  <ul id="liste" class="space-y-3"><li class="py-10 text-center text-slate-500">Chargement…</li></ul>
+
+  <script>
+    import { exigerRole, chargerCatalogue } from '../../lib/session';
+    import { supabase } from '../../lib/supabase';
+    import { echapper, formatDateHeure, formatEuros, formatNombre } from '../../lib/format';
+    import { telechargerCsv, versCsv, nombreCsv } from '../../lib/csv';
+    import { toast, messageErreur } from '../../lib/ui';
+    import type { Catalogue, Produit } from '../../lib/types';
+
+    interface Inventaire {
+      id: string;
+      compte_le: string;
+      note: string | null;
+      texte_dicte: string | null;
+      profils: { prenom: string } | null;
+      lieux: { nom: string } | null;
+      inventaire_lignes: { produit_id: string; quantite: number }[];
+    }
+
+    let catalogue: Catalogue;
+    let inventaires: Inventaire[] = [];
+    const selection = new Set<string>();
+
+    const produit = (id: string): Produit | undefined => catalogue.produits.find((p) => p.id === id);
+    const famille = (p?: Produit) => catalogue.familles.find((f) => f.id === p?.famille_id)?.libelle ?? '';
+    const valeur = (inv: Inventaire) =>
+      inv.inventaire_lignes.reduce((s, l) => s + Number(l.quantite) * (produit(l.produit_id)?.prix_achat ?? 0), 0);
+    const dateFichier = (iso: string) => iso.slice(0, 10);
+
+    function afficherListe() {
+      const liste = document.getElementById('liste')!;
+      if (!inventaires.length) {
+        liste.innerHTML = '<li class="carte text-slate-500">Aucun inventaire pour le moment.</li>';
+        return;
+      }
+      liste.innerHTML = inventaires
+        .map(
+          (inv) => `
+          <li class="carte" data-id="${inv.id}">
+            <div class="flex items-start gap-3">
+              <input type="checkbox" data-selection class="mt-1 h-6 w-6 shrink-0" ${selection.has(inv.id) ? 'checked' : ''} aria-label="Sélectionner pour comparer" />
+              <div class="min-w-0 flex-1">
+                <p class="font-semibold">${formatDateHeure(inv.compte_le)}</p>
+                <p class="text-sm text-slate-500">
+                  ${echapper(inv.profils?.prenom ?? '?')} · ${inv.inventaire_lignes.length} produit(s) · ${formatEuros(valeur(inv))}
+                </p>
+                ${inv.note ? `<p class="mt-1 text-sm italic">${echapper(inv.note)}</p>` : ''}
+              </div>
+            </div>
+            <details class="mt-2">
+              <summary class="cursor-pointer text-sm font-medium text-club">Détail</summary>
+              <ul class="mt-2 divide-y text-sm">${inv.inventaire_lignes
+                .map((l) => ({ l, p: produit(l.produit_id) }))
+                .sort((a, b) => (a.p?.nom ?? '').localeCompare(b.p?.nom ?? ''))
+                .map(
+                  ({ l, p }) =>
+                    `<li class="flex justify-between py-1"><span>${echapper(p?.nom ?? 'Produit supprimé')}</span><strong>${formatNombre(Number(l.quantite))}</strong></li>`,
+                )
+                .join('')}</ul>
+              ${inv.texte_dicte ? `<p class="mt-2 text-xs text-slate-500">Texte dicté : « ${echapper(inv.texte_dicte)} »</p>` : ''}
+              <div class="mt-3 flex gap-2">
+                <button data-csv class="btn-secondaire flex-1">Export CSV</button>
+                <button data-supprimer class="btn-danger flex-1">Supprimer</button>
+              </div>
+            </details>
+          </li>`,
+        )
+        .join('');
+    }
+
+    /** Lignes de comparaison A (le plus ancien) -> B (le plus récent), tous produits confondus */
+    function lignesComparaison(a: Inventaire, b: Inventaire) {
+      const qa = new Map(a.inventaire_lignes.map((l) => [l.produit_id, Number(l.quantite)]));
+      const qb = new Map(b.inventaire_lignes.map((l) => [l.produit_id, Number(l.quantite)]));
+      const ids = [...new Set([...qa.keys(), ...qb.keys()])];
+      return ids
+        .map((id) => {
+          const p = produit(id);
+          const va = qa.get(id);
+          const vb = qb.get(id);
+          const ecart = va !== undefined && vb !== undefined ? vb - va : null;
+          return {
+            famille: famille(p),
+            nom: p?.nom ?? 'Produit supprimé',
+            a: va,
+            b: vb,
+            ecart,
+            ecartValeur: ecart === null ? null : ecart * (p?.prix_achat ?? 0),
+          };
+        })
+        .sort((x, y) => x.famille.localeCompare(y.famille) || x.nom.localeCompare(y.nom));
+    }
+
+    function afficherComparaison() {
+      const zone = document.getElementById('comparaison')!;
+      if (selection.size !== 2) {
+        zone.hidden = true;
+        return;
+      }
+      const [a, b] = inventaires
+        .filter((i) => selection.has(i.id))
+        .sort((x, y) => x.compte_le.localeCompare(y.compte_le)) as [Inventaire, Inventaire];
+      const lignes = lignesComparaison(a, b);
+      const total = lignes.reduce((s, l) => s + (l.ecartValeur ?? 0), 0);
+      const nb = (v: number | undefined | null) => (v === undefined || v === null ? '—' : formatNombre(v));
+      zone.hidden = false;
+      zone.innerHTML = `
+        <h2 class="mb-1 text-lg font-bold">Comparaison</h2>
+        <p class="mb-3 text-sm text-slate-500">A = ${formatDateHeure(a.compte_le)} → B = ${formatDateHeure(b.compte_le)}.
+          Sans les achats (étape suivante), l'écart n'est une consommation que s'il n'y a pas eu de livraison entre les deux.</p>
+        <div class="overflow-x-auto">
+          <table class="w-full text-sm">
+            <thead><tr class="border-b text-left"><th class="py-2">Produit</th><th class="text-right">A</th><th class="text-right">B</th><th class="text-right">Écart</th><th class="text-right">Valeur</th></tr></thead>
+            <tbody>${lignes
+              .map(
+                (l) => `<tr class="border-b">
+                  <td class="py-2">${echapper(l.nom)}</td>
+                  <td class="text-right">${nb(l.a)}</td>
+                  <td class="text-right">${nb(l.b)}</td>
+                  <td class="text-right font-semibold ${l.ecart !== null && l.ecart < 0 ? 'text-red-700' : ''}">${nb(l.ecart)}</td>
+                  <td class="text-right">${l.ecartValeur === null ? '—' : formatEuros(l.ecartValeur)}</td>
+                </tr>`,
+              )
+              .join('')}</tbody>
+            <tfoot><tr><td colspan="4" class="py-2 font-bold">Total</td><td class="text-right font-bold">${formatEuros(total)}</td></tr></tfoot>
+          </table>
+        </div>
+        <button id="csv-comparaison" class="btn-secondaire mt-3 w-full">Export CSV de la comparaison</button>`;
+      document.getElementById('csv-comparaison')!.addEventListener('click', () => {
+        const csv = versCsv(
+          ['Famille', 'Produit', 'Quantité A', 'Quantité B', 'Écart', 'Écart valeur achat (€)'],
+          lignes.map((l) => [
+            l.famille,
+            l.nom,
+            l.a === undefined ? '' : nombreCsv(l.a),
+            l.b === undefined ? '' : nombreCsv(l.b),
+            l.ecart === null ? '' : nombreCsv(l.ecart),
+            l.ecartValeur === null ? '' : nombreCsv(Math.round(l.ecartValeur * 100) / 100),
+          ]),
+        );
+        telechargerCsv(`comparaison_${dateFichier(a.compte_le)}_${dateFichier(b.compte_le)}.csv`, csv);
+      });
+      zone.scrollIntoView({ behavior: 'smooth' });
+    }
+
+    function exporterInventaire(inv: Inventaire) {
+      const csv = versCsv(
+        ['Date', 'Saisi par', 'Famille', 'Produit', 'Unité', 'Quantité', 'Prix achat (€)', 'Valeur achat (€)'],
+        inv.inventaire_lignes.map((l) => {
+          const p = produit(l.produit_id);
+          const q = Number(l.quantite);
+          return [
+            formatDateHeure(inv.compte_le),
+            inv.profils?.prenom ?? '',
+            famille(p),
+            p?.nom ?? 'Produit supprimé',
+            p?.unite ?? '',
+            nombreCsv(q),
+            nombreCsv(p?.prix_achat ?? 0),
+            nombreCsv(Math.round(q * (p?.prix_achat ?? 0) * 100) / 100),
+          ];
+        }),
+      );
+      telechargerCsv(`inventaire_${dateFichier(inv.compte_le)}.csv`, csv);
+    }
+
+    async function charger() {
+      const { data, error } = await supabase
+        .from('inventaires')
+        .select('id, compte_le, note, texte_dicte, profils(prenom), lieux(nom), inventaire_lignes(produit_id, quantite)')
+        .order('compte_le', { ascending: false })
+        .limit(100);
+      if (error) throw error;
+      inventaires = data as unknown as Inventaire[];
+      afficherListe();
+      afficherComparaison();
+    }
+
+    const liste = document.getElementById('liste')!;
+    liste.addEventListener('change', (e) => {
+      const cible = e.target as HTMLInputElement;
+      if (!cible.matches('[data-selection]')) return;
+      const id = cible.closest<HTMLElement>('[data-id]')!.dataset.id!;
+      if (cible.checked) {
+        // Au plus deux sélections : la plus ancienne sélection est retirée
+        if (selection.size === 2) selection.delete([...selection][0]!);
+        selection.add(id);
+      } else selection.delete(id);
+      afficherListe();
+      afficherComparaison();
+    });
+    liste.addEventListener('click', async (e) => {
+      const cible = e.target as HTMLElement;
+      const id = cible.closest<HTMLElement>('[data-id]')?.dataset.id;
+      const inv = inventaires.find((i) => i.id === id);
+      if (!inv) return;
+      if (cible.closest('[data-csv]')) exporterInventaire(inv);
+      if (cible.closest('[data-supprimer]')) {
+        if (!confirm(`Supprimer définitivement l'inventaire du ${formatDateHeure(inv.compte_le)} ?`)) return;
+        const { error } = await supabase.from('inventaires').delete().eq('id', inv.id);
+        if (error) return toast(`Erreur : ${messageErreur(error)}`);
+        selection.delete(inv.id);
+        toast('Inventaire supprimé');
+        await charger();
+      }
+    });
+
+    void (async () => {
+      await exigerRole(['admin']);
+      try {
+        catalogue = (await chargerCatalogue(true)).catalogue;
+        await charger();
+      } catch (err) {
+        liste.innerHTML = `<li class="carte text-red-700">${echapper(messageErreur(err))}</li>`;
+      }
+    })();
+  </script>
+</Base>
