@@ -36,7 +36,10 @@ const { titre, nav = true } = Astro.props;
           </div>
           <nav class="mx-auto flex max-w-3xl gap-1 overflow-x-auto px-2 pb-2 text-sm">
             <a href="/inventaire/" class="rounded-lg px-3 py-2 whitespace-nowrap hover:bg-white/15">Inventaire</a>
+            <a href="/receptions/" class="rounded-lg px-3 py-2 whitespace-nowrap hover:bg-white/15">Réceptions</a>
             <a href="/admin/stock/" data-admin-only hidden class="rounded-lg px-3 py-2 whitespace-nowrap hover:bg-white/15">Stock</a>
+            <a href="/admin/commande/" data-admin-only hidden class="rounded-lg px-3 py-2 whitespace-nowrap hover:bg-white/15">Commande</a>
+            <a href="/admin/calendrier/" data-admin-only hidden class="rounded-lg px-3 py-2 whitespace-nowrap hover:bg-white/15">Calendrier</a>
             <a href="/admin/inventaires/" data-admin-only hidden class="rounded-lg px-3 py-2 whitespace-nowrap hover:bg-white/15">Historique</a>
             <a href="/admin/produits/" data-admin-only hidden class="rounded-lg px-3 py-2 whitespace-nowrap hover:bg-white/15">Produits</a>
             <a href="/admin/equipe/" data-admin-only hidden class="rounded-lg px-3 py-2 whitespace-nowrap hover:bg-white/15">Équipe</a>
@@ -49,7 +52,7 @@ const { titre, nav = true } = Astro.props;
       Hors ligne : les saisies sont gardées sur le téléphone et seront envoyées au retour du réseau.
     </div>
     <div id="bandeau-attente" hidden class="bg-sky-100 px-4 py-2 text-center text-sm text-sky-900">
-      <span id="nb-attente">0</span> inventaire(s) en attente d'envoi.
+      <span id="nb-attente">0</span> saisie(s) en attente d'envoi.
       <button id="btn-renvoyer" class="ml-2 font-semibold underline">Renvoyer</button>
     </div>
 

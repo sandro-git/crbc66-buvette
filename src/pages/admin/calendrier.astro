@@ -1,0 +1,130 @@
+---
+import Base from '../../layouts/Base.astro';
+---
+
+<Base titre="Calendrier">
+  <h1 class="mb-1 text-2xl font-bold">Calendrier des matchs</h1>
+  <p class="mb-4 text-sm text-slate-500">Nombre de matchs à domicile par week-end (indique la date du samedi).</p>
+
+  <form id="form" class="carte mb-4 grid grid-cols-[1fr_6rem] gap-3">
+    <label class="block">
+      <span class="mb-1 block text-sm font-medium">Week-end du</span>
+      <input name="date_weekend" type="date" required class="champ" />
+    </label>
+    <label class="block">
+      <span class="mb-1 block text-sm font-medium">Matchs</span>
+      <input name="nb_matchs_domicile" type="number" inputmode="numeric" min="0" max="50" step="1" required class="champ text-center" />
+    </label>
+    <label class="col-span-2 block">
+      <span class="mb-1 block text-sm font-medium">Note (facultatif)</span>
+      <input name="note" maxlength="200" class="champ" placeholder="Ex. : tournoi U13" />
+    </label>
+    <button type="submit" class="btn-primaire col-span-2">Ajouter ou mettre à jour</button>
+  </form>
+
+  <h2 class="mb-2 text-lg font-bold">À venir</h2>
+  <ul id="avenir" class="mb-6 space-y-2"></ul>
+  <h2 class="mb-2 text-lg font-bold">Passés</h2>
+  <ul id="passes" class="space-y-2"></ul>
+
+  <script>
+    import { exigerRole, chargerCatalogue } from '../../lib/session';
+    import { supabase } from '../../lib/supabase';
+    import { echapper } from '../../lib/format';
+    import { toast, messageErreur } from '../../lib/ui';
+
+    interface Entree {
+      id: string;
+      date_weekend: string;
+      nb_matchs_domicile: number;
+      note: string | null;
+    }
+
+    let lieuId = '';
+    const form = document.getElementById('form') as HTMLFormElement;
+    const champ = (n: string) => form.elements.namedItem(n) as HTMLInputElement;
+    const aujourdhui = () => new Date().toLocaleDateString('sv-SE'); // AAAA-MM-JJ en heure locale
+
+    const dateFr = (iso: string) =>
+      new Date(`${iso}T12:00:00`).toLocaleDateString('fr-FR', { weekday: 'short', day: '2-digit', month: '2-digit', year: 'numeric' });
+
+    /** Prochain samedi (ou aujourd'hui si on est samedi), pour pré-remplir le formulaire */
+    function prochainSamedi(): string {
+      const d = new Date();
+      d.setDate(d.getDate() + ((6 - d.getDay() + 7) % 7));
+      return d.toLocaleDateString('sv-SE');
+    }
+
+    function ligne(e: Entree): string {
+      return `
+        <li class="carte flex items-center justify-between gap-2" data-id="${e.id}" data-date="${e.date_weekend}" data-nb="${e.nb_matchs_domicile}" data-note="${echapper(e.note ?? '')}">
+          <button data-modifier class="min-w-0 flex-1 text-left">
+            <span class="block font-semibold">${dateFr(e.date_weekend)}</span>
+            ${e.note ? `<span class="block truncate text-sm text-slate-500">${echapper(e.note)}</span>` : ''}
+          </button>
+          <span class="text-xl font-bold">${e.nb_matchs_domicile}</span>
+          <button data-supprimer class="btn-secondaire px-3" aria-label="Supprimer">✕</button>
+        </li>`;
+    }
+
+    async function charger() {
+      const { data, error } = await supabase
+        .from('calendrier')
+        .select('id, date_weekend, nb_matchs_domicile, note')
+        .order('date_weekend', { ascending: true });
+      if (error) return toast(`Erreur : ${messageErreur(error)}`);
+      const entrees = (data ?? []) as Entree[];
+      const auj = aujourdhui();
+      const avenir = entrees.filter((e) => e.date_weekend >= auj);
+      const passes = entrees.filter((e) => e.date_weekend < auj).reverse().slice(0, 20);
+      document.getElementById('avenir')!.innerHTML =
+        avenir.map(ligne).join('') || '<li class="text-sm text-slate-500">Aucun week-end saisi.</li>';
+      document.getElementById('passes')!.innerHTML =
+        passes.map(ligne).join('') || '<li class="text-sm text-slate-500">Aucun.</li>';
+    }
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      // Upsert sur (lieu, date) : ressaisir une date existante la met à jour
+      const { error } = await supabase.from('calendrier').upsert(
+        {
+          lieu_id: lieuId,
+          date_weekend: champ('date_weekend').value,
+          nb_matchs_domicile: Number(champ('nb_matchs_domicile').value),
+          note: champ('note').value.trim() || null,
+        },
+        { onConflict: 'lieu_id,date_weekend' },
+      );
+      if (error) return toast(`Erreur : ${messageErreur(error)}`);
+      toast('Calendrier enregistré ✔');
+      form.reset();
+      champ('date_weekend').value = prochainSamedi();
+      await charger();
+    });
+
+    document.querySelector('main')!.addEventListener('click', async (e) => {
+      const cible = e.target as HTMLElement;
+      const li = cible.closest<HTMLElement>('[data-id]');
+      if (!li) return;
+      if (cible.closest('[data-modifier]')) {
+        champ('date_weekend').value = li.dataset.date!;
+        champ('nb_matchs_domicile').value = li.dataset.nb!;
+        champ('note').value = li.dataset.note ?? '';
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+      if (cible.closest('[data-supprimer]')) {
+        if (!confirm('Supprimer ce week-end du calendrier ?')) return;
+        const { error } = await supabase.from('calendrier').delete().eq('id', li.dataset.id!);
+        if (error) return toast(`Erreur : ${messageErreur(error)}`);
+        await charger();
+      }
+    });
+
+    void (async () => {
+      await exigerRole(['admin']);
+      lieuId = (await chargerCatalogue()).catalogue.lieux[0]?.id ?? '';
+      champ('date_weekend').value = prochainSamedi();
+      await charger();
+    })();
+  </script>
+</Base>

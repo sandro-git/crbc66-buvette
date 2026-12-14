@@ -1,0 +1,492 @@
+---
+import Base from '../layouts/Base.astro';
+---
+
+<Base titre="Réceptions">
+  <h1 class="mb-1 text-2xl font-bold">Réception de marchandise</h1>
+  <p class="mb-4 text-sm text-slate-500">Saisis ce qui entre en stock : livraison, achat en magasin…</p>
+
+  <section id="zone-photo" hidden class="carte mb-4">
+    <label id="btn-photo" class="btn-secondaire flex w-full cursor-pointer items-center justify-center gap-2">
+      <span aria-hidden="true">📷</span> <span id="btn-photo-texte">Lire une facture en photo</span>
+      <input id="photo-facture" type="file" accept="image/*" class="sr-only" />
+    </label>
+    <p class="mt-2 text-xs text-slate-500">
+      La photo est lue par un service d'IA (quelques centimes par lecture) et n'est pas conservée. Tu vérifies tout avant d'enregistrer.
+    </p>
+  </section>
+
+  <p id="msg-catalogue" hidden class="mb-4 rounded-xl bg-amber-100 p-3 text-sm text-amber-900"></p>
+
+  <section class="carte mb-4 grid gap-3 sm:grid-cols-2">
+    <label class="block">
+      <span class="mb-1 block text-sm font-medium">Reçu le</span>
+      <input id="recu-le" type="datetime-local" required class="champ" />
+    </label>
+    <label class="block">
+      <span class="mb-1 block text-sm font-medium">Fournisseur (facultatif)</span>
+      <input id="fournisseur" maxlength="100" class="champ" placeholder="Ex. : Metro" />
+    </label>
+    <select id="lieu" class="champ sm:col-span-2" hidden aria-label="Lieu"></select>
+  </section>
+
+  <div id="familles" class="space-y-3"><p class="py-10 text-center text-slate-500">Chargement du catalogue…</p></div>
+
+  <section class="carte mt-4">
+    <label for="note" class="mb-1 block font-semibold">Note (facultatif)</label>
+    <input id="note" maxlength="500" class="champ" placeholder="Ex. : facture n° 1234" />
+  </section>
+
+  <section class="mt-6">
+    <h2 class="mb-2 text-lg font-bold">Dernières réceptions</h2>
+    <ul id="historique" class="space-y-3"></ul>
+  </section>
+
+  <div class="fixed inset-x-0 bottom-0 z-10 border-t border-slate-200 bg-white/95 px-4 py-3 backdrop-blur">
+    <div class="mx-auto flex max-w-3xl items-center gap-3">
+      <p class="text-sm text-slate-600"><strong id="nb-lignes">0</strong> produit(s)</p>
+      <button id="btn-verifier" type="button" class="btn-primaire flex-1" disabled>Vérifier et enregistrer</button>
+    </div>
+  </div>
+
+  <dialog id="recap" class="m-auto w-[calc(100%-2rem)] max-w-lg rounded-2xl p-0 backdrop:bg-black/50">
+    <div class="p-4">
+      <h2 class="mb-2 text-xl font-bold">Vérifie la réception</h2>
+      <p id="recap-entete" class="mb-2 text-sm text-slate-600"></p>
+      <ul id="recap-liste" class="max-h-[50vh] divide-y overflow-y-auto text-sm"></ul>
+    </div>
+    <div class="flex gap-2 border-t p-3">
+      <button id="recap-annuler" type="button" class="btn-secondaire flex-1">Modifier</button>
+      <button id="recap-valider" type="button" class="btn-primaire flex-1">Enregistrer</button>
+    </div>
+  </dialog>
+
+  <dialog id="facture" class="m-auto w-[calc(100%-2rem)] max-w-lg rounded-2xl p-0 backdrop:bg-black/50">
+    <div class="p-4">
+      <h2 class="mb-1 text-xl font-bold">Lignes lues sur la facture</h2>
+      <p id="facture-entete" class="mb-2 text-sm text-slate-600"></p>
+      <p class="mb-2 text-xs text-slate-500">Corrige le produit ou la quantité si besoin. Les lignes en orange sont à vérifier.</p>
+      <ul id="facture-liste" class="max-h-[55vh] space-y-2 overflow-y-auto"></ul>
+    </div>
+    <div class="flex gap-2 border-t p-3">
+      <button id="facture-annuler" type="button" class="btn-secondaire flex-1">Annuler</button>
+      <button id="facture-appliquer" type="button" class="btn-primaire flex-1">Ajouter à la réception</button>
+    </div>
+  </dialog>
+
+  <script>
+    import { exigerRole, chargerCatalogue } from '../lib/session';
+    import { soumettreReception } from '../lib/file-attente';
+    import { supabase } from '../lib/supabase';
+    import { echapper, formatDateHeure, formatEuros, formatNombre } from '../lib/format';
+    import { toast, messageErreur } from '../lib/ui';
+    import { lectureFactureActive, lireFacture, quantitesParProduit, type FactureLue } from '../lib/facture';
+    import type { Catalogue, Produit, Profil } from '../lib/types';
+
+    let quantites: Record<string, number> = {};
+    let catalogue: Catalogue;
+    let profil: Profil;
+
+    const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+
+    /** Valeur par défaut du champ date-heure : maintenant, heure locale */
+    function maintenantLocal(): string {
+      const d = new Date();
+      d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+      return d.toISOString().slice(0, 16);
+    }
+
+    function definirQuantite(id: string, valeur: number | null) {
+      const input = document.querySelector<HTMLInputElement>(`input[data-produit="${id}"]`);
+      if (valeur === null || Number.isNaN(valeur) || valeur <= 0) {
+        delete quantites[id];
+        if (input && valeur !== null && valeur <= 0) input.value = '';
+      } else {
+        quantites[id] = Math.round(valeur * 100) / 100;
+        if (input && input.value !== String(quantites[id])) input.value = String(quantites[id]);
+      }
+      const n = Object.keys(quantites).length;
+      el('nb-lignes').textContent = String(n);
+      el<HTMLButtonElement>('btn-verifier').disabled = n === 0;
+    }
+
+    function ligneProduit(p: Produit): string {
+      return `
+        <li class="flex items-center gap-2 py-2">
+          <div class="min-w-0 flex-1">
+            <p class="truncate font-medium">${echapper(p.nom)}</p>
+            <p class="text-xs text-slate-500">${echapper(p.unite)}</p>
+          </div>
+          <button type="button" data-moins="${p.id}" class="h-12 w-12 rounded-xl bg-slate-200 text-2xl font-bold" aria-label="Moins un ${echapper(p.nom)}">−</button>
+          <input data-produit="${p.id}" type="number" inputmode="decimal" min="0" step="any"
+            class="h-12 w-20 rounded-xl border border-slate-300 text-center text-lg font-semibold" aria-label="Quantité reçue ${echapper(p.nom)}" />
+          <button type="button" data-plus="${p.id}" class="h-12 w-12 rounded-xl bg-club text-2xl font-bold text-white" aria-label="Plus un ${echapper(p.nom)}">+</button>
+        </li>`;
+    }
+
+    function afficherCatalogue() {
+      el('familles').innerHTML = catalogue.familles
+        .map((f) => {
+          const produits = catalogue.produits.filter((p) => p.famille_id === f.id);
+          if (!produits.length) return '';
+          return `
+            <details class="carte" data-famille="${f.id}">
+              <summary class="cursor-pointer text-lg font-bold">${echapper(f.libelle)}
+                <span class="text-sm font-normal text-slate-500">(${produits.length})</span></summary>
+              <ul class="mt-2 divide-y">${produits.map(ligneProduit).join('')}</ul>
+            </details>`;
+        })
+        .join('');
+      // remet les quantités déjà saisies après un re-rendu
+      for (const [id, q] of Object.entries(quantites)) {
+        const input = document.querySelector<HTMLInputElement>(`input[data-produit="${id}"]`);
+        if (input) input.value = String(q);
+      }
+    }
+
+    function brancherCatalogue() {
+      const conteneur = el('familles');
+      conteneur.addEventListener('click', (e) => {
+        const b = (e.target as HTMLElement).closest('button');
+        if (!b) return;
+        if (b.dataset.plus) definirQuantite(b.dataset.plus, (quantites[b.dataset.plus] ?? 0) + 1);
+        if (b.dataset.moins) definirQuantite(b.dataset.moins, (quantites[b.dataset.moins] ?? 0) - 1);
+      });
+      conteneur.addEventListener('input', (e) => {
+        const input = e.target as HTMLInputElement;
+        if (input.dataset.produit) {
+          definirQuantite(input.dataset.produit, input.value === '' ? null : Number(input.value.replace(',', '.')));
+        }
+      });
+    }
+
+    async function chargerHistorique() {
+      const zone = el('historique');
+      const { data, error } = await supabase
+        .from('receptions')
+        .select('id, recu_le, fournisseur, note, profils(prenom), reception_lignes(produit_id, quantite)')
+        .order('recu_le', { ascending: false })
+        .limit(20);
+      if (error) {
+        zone.innerHTML = navigator.onLine ? `<li class="carte text-red-700">${echapper(messageErreur(error))}</li>` : '';
+        return;
+      }
+      if (!data?.length) {
+        zone.innerHTML = '<li class="carte text-sm text-slate-500">Aucune réception pour le moment.</li>';
+        return;
+      }
+      const nom = (id: string) => catalogue.produits.find((p) => p.id === id)?.nom ?? 'Produit inactif';
+      zone.innerHTML = data
+        .map(
+          (r) => `
+          <li class="carte" data-id="${r.id}">
+            <p class="font-semibold">${formatDateHeure(r.recu_le)}${r.fournisseur ? ` · ${echapper(r.fournisseur)}` : ''}</p>
+            <p class="text-sm text-slate-500">${echapper((r.profils as unknown as { prenom: string } | null)?.prenom ?? '')}</p>
+            <ul class="mt-1 text-sm">${r.reception_lignes
+              .map((l) => `<li>${echapper(nom(l.produit_id))} : <strong>${formatNombre(Number(l.quantite))}</strong></li>`)
+              .join('')}</ul>
+            ${r.note ? `<p class="mt-1 text-sm italic">${echapper(r.note)}</p>` : ''}
+            ${profil.role === 'admin' ? '<button data-supprimer class="btn-danger mt-2 w-full">Supprimer</button>' : ''}
+          </li>`,
+        )
+        .join('');
+    }
+
+    function ouvrirRecap() {
+      const recu = el<HTMLInputElement>('recu-le').value;
+      el('recap-entete').textContent = `Reçu le ${recu ? formatDateHeure(new Date(recu).toISOString()) : '?'}${
+        el<HTMLInputElement>('fournisseur').value.trim() ? ` · ${el<HTMLInputElement>('fournisseur').value.trim()}` : ''
+      }`;
+      el('recap-liste').innerHTML = catalogue.produits
+        .filter((p) => p.id in quantites)
+        .map(
+          (p) =>
+            `<li class="flex justify-between py-2"><span>${echapper(p.nom)}</span><strong>${formatNombre(quantites[p.id]!)} ${echapper(p.unite)}</strong></li>`,
+        )
+        .join('');
+      el<HTMLDialogElement>('recap').showModal();
+    }
+
+    async function enregistrer() {
+      const bouton = el<HTMLButtonElement>('recap-valider');
+      bouton.disabled = true;
+      try {
+        const recu = el<HTMLInputElement>('recu-le').value;
+        const resultat = await soumettreReception({
+          lieu_id: el<HTMLSelectElement>('lieu').value,
+          lignes: Object.entries(quantites).map(([produit_id, quantite]) => ({ produit_id, quantite })),
+          recu_le: recu ? new Date(recu).toISOString() : new Date().toISOString(),
+          fournisseur: el<HTMLInputElement>('fournisseur').value.trim() || null,
+          note: el<HTMLInputElement>('note').value.trim() || null,
+        });
+        el<HTMLDialogElement>('recap').close();
+        if (resultat === 'erreur') {
+          toast("Refusé par le serveur. La réception reste en attente : préviens l'admin.", 6000);
+          return;
+        }
+        toast(resultat === 'envoye' ? 'Réception enregistrée ✔' : 'Pas de réseau : réception gardée, envoi automatique plus tard.', 5000);
+        quantites = {};
+        document.querySelectorAll<HTMLInputElement>('input[data-produit]').forEach((i) => (i.value = ''));
+        el<HTMLInputElement>('note').value = '';
+        el<HTMLInputElement>('fournisseur').value = '';
+        el<HTMLInputElement>('recu-le').value = maintenantLocal();
+        definirQuantite('', null);
+        if (resultat === 'envoye') await chargerHistorique();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      } catch (err) {
+        toast(`Erreur : ${messageErreur(err)}`, 6000);
+      } finally {
+        bouton.disabled = false;
+      }
+    }
+
+    // ---------- Lecture de facture par photo ----------
+    let factureLue: FactureLue | null = null;
+
+    function optionsProduits(selection: string | null): string {
+      const groupes = catalogue.familles
+        .map((f) => {
+          const produits = catalogue.produits.filter((p) => p.famille_id === f.id);
+          if (!produits.length) return '';
+          return `<optgroup label="${echapper(f.libelle)}">${produits
+            .map((p) => `<option value="${p.id}"${p.id === selection ? ' selected' : ''}>${echapper(p.nom)} (${echapper(p.unite)})</option>`)
+            .join('')}</optgroup>`;
+        })
+        .join('');
+      const creer = profil.role === 'admin' ? '<option value="__nouveau__">＋ Créer ce produit…</option>' : '';
+      return `<option value="">— Ne pas ajouter —</option>${creer}${groupes}`;
+    }
+
+    function afficherFacture(f: FactureLue) {
+      const morceaux = [f.fournisseur, f.date_facture ? f.date_facture.split('-').reverse().join('/') : null].filter(Boolean);
+      el('facture-entete').textContent = morceaux.length ? morceaux.join(' · ') : 'Fournisseur et date non lus';
+      el('facture-liste').innerHTML = f.lignes.length
+        ? f.lignes
+            .map((l, i) => {
+              const douteux = l.confiance !== 'haute' || !l.produit_id;
+              return `
+              <li class="rounded-xl border p-2 ${douteux ? 'border-amber-400 bg-amber-50' : 'border-slate-200'}" data-ligne="${i}">
+                <p class="mb-1 text-xs text-slate-500">« ${echapper(l.libelle)} »</p>
+                <div class="flex gap-2">
+                  <select data-produit-facture class="champ min-w-0 flex-1" aria-label="Produit">${optionsProduits(l.produit_id)}</select>
+                  <input data-quantite-facture type="number" inputmode="decimal" min="0" step="any" value="${l.quantite || ''}"
+                    class="champ w-24 text-center" aria-label="Quantité" />
+                </div>
+                ${l.remarque ? `<p class="mt-1 text-xs text-slate-600">${echapper(l.remarque)}</p>` : ''}
+                ${blocPrix(l)}
+                ${!l.produit_id ? `<p class="mt-1 text-xs font-medium text-amber-800">Pas trouvé dans le catalogue${
+                  profil.role === 'admin' ? ' : choisis un produit ou « Créer ce produit ».' : " : il sera noté dans la réception pour l'admin."
+                }</p>` : ''}
+                <div data-creation hidden class="mt-2 space-y-2 rounded-lg bg-white p-2">
+                  <input data-nouveau-nom class="champ" maxlength="100" aria-label="Nom du nouveau produit" value="${echapper(nomPropose(l.libelle))}" />
+                  <div class="flex gap-2">
+                    <select data-nouveau-famille class="champ min-w-0 flex-1" aria-label="Famille">${catalogue.familles
+                      .map((f) => `<option value="${f.id}">${echapper(f.libelle)}</option>`)
+                      .join('')}</select>
+                    <input data-nouveau-unite class="champ w-28" maxlength="30" value="unité" aria-label="Unité" />
+                  </div>
+                  <div class="flex gap-2">
+                    <label class="min-w-0 flex-1 text-xs">Prix d'achat (€ / unité)
+                      <input data-nouveau-achat type="number" inputmode="decimal" min="0" step="0.01" class="champ" value="${l.prix_unitaire ?? ''}" /></label>
+                    <label class="min-w-0 flex-1 text-xs">Prix de vente (€)
+                      <input data-nouveau-vente type="number" inputmode="decimal" min="0" step="0.01" class="champ" placeholder="à fixer" /></label>
+                  </div>
+                  <button type="button" data-creer class="btn-primaire w-full">Créer et sélectionner</button>
+                </div>
+              </li>`;
+            })
+            .join('')
+        : '<li class="text-sm text-slate-500">Aucun article reconnu sur la photo.</li>';
+      el<HTMLDialogElement>('facture').showModal();
+    }
+
+    /** Prix lu sur la facture ; l'admin peut reporter ce prix d'achat dans le catalogue */
+    function blocPrix(l: FactureLue['lignes'][number]): string {
+      if (l.prix_unitaire === null) return '';
+      const prix = `${formatEuros(l.prix_unitaire)} / unité`;
+      const actuel = catalogue.produits.find((p) => p.id === l.produit_id)?.prix_achat;
+      if (profil.role !== 'admin' || !l.produit_id) return `<p class="mt-1 text-xs text-slate-600">Prix lu : ${prix}</p>`;
+      if (actuel !== undefined && Math.abs(Number(actuel) - l.prix_unitaire) < 0.005) {
+        return `<p class="mt-1 text-xs text-slate-600">Prix lu : ${prix} (identique au catalogue)</p>`;
+      }
+      return `<label class="mt-1 flex items-start gap-2 text-xs">
+          <input type="checkbox" data-maj-prix data-prix="${l.prix_unitaire}" class="mt-0.5 h-4 w-4"${l.confiance === 'haute' ? ' checked' : ''} />
+          <span>Mettre à jour le prix d'achat : ${prix}${actuel !== undefined ? ` (catalogue : ${formatEuros(Number(actuel))})` : ''}</span>
+        </label>`;
+    }
+
+    /** Nom proposé pour un nouveau produit : libellé de facture débarrassé des codes et majuscules */
+    function nomPropose(libelle: string): string {
+      const propre = libelle.replace(/\s+/g, ' ').trim().toLowerCase();
+      return propre.charAt(0).toUpperCase() + propre.slice(1, 100);
+    }
+
+    /** Crée le produit (admin uniquement, contrôlé par le RLS) et le sélectionne sur la ligne */
+    async function creerProduit(li: HTMLElement) {
+      const bouton = li.querySelector<HTMLButtonElement>('[data-creer]')!;
+      const nom = li.querySelector<HTMLInputElement>('[data-nouveau-nom]')!.value.trim();
+      const famille_id = li.querySelector<HTMLSelectElement>('[data-nouveau-famille]')!.value;
+      const unite = li.querySelector<HTMLInputElement>('[data-nouveau-unite]')!.value.trim() || 'unité';
+      if (!nom || !famille_id) return toast('Nom et famille obligatoires.');
+      const libelle = factureLue?.lignes[Number(li.dataset.ligne)]?.libelle.trim().toLowerCase();
+      const prixAchat = Number(li.querySelector<HTMLInputElement>('[data-nouveau-achat]')!.value.replace(',', '.')) || 0;
+      const prixVente = Number(li.querySelector<HTMLInputElement>('[data-nouveau-vente]')!.value.replace(',', '.')) || 0;
+      bouton.disabled = true;
+      const { data, error } = await supabase
+        .from('produits')
+        .insert({
+          nom,
+          famille_id,
+          unite,
+          prix_achat: Math.round(prixAchat * 100) / 100,
+          prix_vente: Math.round(prixVente * 100) / 100,
+          alias: libelle && libelle !== nom.toLowerCase() ? [libelle] : [],
+        })
+        .select('id, famille_id, nom, alias, unite, prix_achat, prix_vente, stock_securite, valorisable_don, actif, ordre')
+        .single();
+      bouton.disabled = false;
+      if (error) {
+        return toast(error.code === '23505' ? 'Ce nom existe déjà dans cette famille : choisis-le dans la liste.' : `Erreur : ${messageErreur(error)}`, 6000);
+      }
+      catalogue.produits.push(data as Produit);
+      afficherCatalogue();
+      // met à jour toutes les listes de la fenêtre, puis sélectionne le nouveau produit sur cette ligne
+      el('facture-liste').querySelectorAll<HTMLSelectElement>('[data-produit-facture]').forEach((sel) => {
+        const valeur = sel.closest('li') === li ? data.id : sel.value;
+        sel.innerHTML = optionsProduits(valeur);
+      });
+      li.querySelector<HTMLElement>('[data-creation]')!.hidden = true;
+      li.classList.remove('border-amber-400', 'bg-amber-50');
+      li.classList.add('border-slate-200');
+      toast(prixVente ? `« ${nom} » créé.` : `« ${nom} » créé. Pense à fixer son prix de vente dans Admin > Produits.`, 6000);
+    }
+
+    async function appliquerFacture() {
+      if (!factureLue) return;
+      const lignes = [...el('facture-liste').querySelectorAll<HTMLElement>('[data-ligne]')].map((li) => {
+        const valeur = li.querySelector<HTMLSelectElement>('[data-produit-facture]')!.value;
+        return {
+          libelle: factureLue!.lignes[Number(li.dataset.ligne)]?.libelle ?? '',
+          produit_id: valeur && valeur !== '__nouveau__' ? valeur : null,
+          quantite: Number(li.querySelector<HTMLInputElement>('[data-quantite-facture]')!.value.replace(',', '.')) || 0,
+        };
+      });
+      const ignorees = lignes.filter((l) => !l.produit_id && l.libelle).map((l) => l.libelle);
+
+      // prix d'achat cochés par l'admin (appliqués au produit choisi sur la ligne)
+      const majPrix = new Map<string, number>();
+      el('facture-liste').querySelectorAll<HTMLInputElement>('[data-maj-prix]:checked').forEach((c) => {
+        const id = c.closest('li')!.querySelector<HTMLSelectElement>('[data-produit-facture]')!.value;
+        if (id && id !== '__nouveau__') majPrix.set(id, Number(c.dataset.prix));
+      });
+      let prixMisAJour = 0;
+      for (const [id, prix] of majPrix) {
+        const { error } = await supabase.from('produits').update({ prix_achat: prix }).eq('id', id);
+        if (error) {
+          toast(`Prix non mis à jour : ${messageErreur(error)}`, 6000);
+          continue;
+        }
+        const produit = catalogue.produits.find((p) => p.id === id);
+        if (produit) produit.prix_achat = prix;
+        prixMisAJour++;
+      }
+      const ajouts = quantitesParProduit(lignes);
+      for (const [id, q] of Object.entries(ajouts)) definirQuantite(id, (quantites[id] ?? 0) + q);
+
+      // ouvre les familles concernées pour que la saisie soit visible
+      document.querySelectorAll<HTMLDetailsElement>('#familles details').forEach((d) => {
+        if (d.querySelector(Object.keys(ajouts).map((id) => `input[data-produit="${id}"]`).join(',') || 'x-rien')) d.open = true;
+      });
+      const fournisseur = el<HTMLInputElement>('fournisseur');
+      if (!fournisseur.value.trim() && factureLue.fournisseur) fournisseur.value = factureLue.fournisseur;
+      // note : date de facture + lignes non reconnues, pour que l'admin puisse compléter le catalogue
+      const note = el<HTMLInputElement>('note');
+      const morceaux = [note.value.trim()];
+      if (!note.value.trim() && factureLue.date_facture) {
+        morceaux.push(`Facture du ${factureLue.date_facture.split('-').reverse().join('/')}`);
+      }
+      if (ignorees.length) morceaux.push(`Non reconnu : ${ignorees.join(', ')}`);
+      note.value = morceaux.filter(Boolean).join(' · ').slice(0, 500);
+      el<HTMLDialogElement>('facture').close();
+      const n = Object.keys(ajouts).length;
+      const texteprix = prixMisAJour ? ` ${prixMisAJour} prix d'achat mis à jour.` : '';
+      toast((n ? `${n} produit(s) ajouté(s) : vérifie puis enregistre.` : 'Aucun produit ajouté.') + texteprix, 6000);
+      factureLue = null;
+    }
+
+    async function photoChoisie(fichier: File) {
+      if (!navigator.onLine) return toast('La lecture de facture demande du réseau.', 5000);
+      const texte = el('btn-photo-texte');
+      const input = el<HTMLInputElement>('photo-facture');
+      texte.textContent = 'Lecture en cours… (≈ 20 s)';
+      input.disabled = true;
+      try {
+        factureLue = await lireFacture(fichier);
+        afficherFacture(factureLue);
+      } catch (err) {
+        toast(`Lecture impossible : ${messageErreur(err)}`, 7000);
+      } finally {
+        texte.textContent = 'Lire une facture en photo';
+        input.disabled = false;
+        input.value = '';
+      }
+    }
+
+    void (async () => {
+      profil = await exigerRole(['admin', 'operateur']);
+      el<HTMLInputElement>('recu-le').value = maintenantLocal();
+      el<HTMLInputElement>('recu-le').max = maintenantLocal();
+      try {
+        const { catalogue: c, horsLigne } = await chargerCatalogue();
+        catalogue = c;
+        if (horsLigne) {
+          el('msg-catalogue').textContent = 'Hors ligne : catalogue de la dernière connexion.';
+          el('msg-catalogue').hidden = false;
+        }
+      } catch (err) {
+        el('familles').innerHTML = `<p class="carte text-red-700">Impossible de charger le catalogue : ${echapper(messageErreur(err))}</p>`;
+        return;
+      }
+      const lieu = el<HTMLSelectElement>('lieu');
+      lieu.innerHTML = catalogue.lieux.map((l) => `<option value="${l.id}">${echapper(l.nom)}</option>`).join('');
+      lieu.hidden = catalogue.lieux.length < 2;
+
+      afficherCatalogue();
+      brancherCatalogue();
+      void chargerHistorique();
+
+      // le bouton photo n'apparaît que si la fonction est déployée et configurée
+      if (navigator.onLine) {
+        void lectureFactureActive().then((actif) => (el('zone-photo').hidden = !actif));
+      }
+      el<HTMLInputElement>('photo-facture').addEventListener('change', (e) => {
+        const fichier = (e.target as HTMLInputElement).files?.[0];
+        if (fichier) void photoChoisie(fichier);
+      });
+      el('facture-annuler').addEventListener('click', () => el<HTMLDialogElement>('facture').close());
+      el('facture-appliquer').addEventListener('click', () => void appliquerFacture());
+      el('facture-liste').addEventListener('change', (e) => {
+        const sel = (e.target as HTMLElement).closest<HTMLSelectElement>('[data-produit-facture]');
+        if (sel) sel.closest('li')!.querySelector<HTMLElement>('[data-creation]')!.hidden = sel.value !== '__nouveau__';
+      });
+      el('facture-liste').addEventListener('click', (e) => {
+        const b = (e.target as HTMLElement).closest<HTMLElement>('[data-creer]');
+        if (b) void creerProduit(b.closest('li')!);
+      });
+
+      el('btn-verifier').addEventListener('click', ouvrirRecap);
+      el('recap-annuler').addEventListener('click', () => el<HTMLDialogElement>('recap').close());
+      el('recap-valider').addEventListener('click', () => void enregistrer());
+      el('historique').addEventListener('click', async (e) => {
+        const b = (e.target as HTMLElement).closest('[data-supprimer]');
+        if (!b) return;
+        const id = b.closest<HTMLElement>('[data-id]')!.dataset.id!;
+        if (!confirm('Supprimer définitivement cette réception ?')) return;
+        const { error } = await supabase.from('receptions').delete().eq('id', id);
+        if (error) return toast(`Erreur : ${messageErreur(error)}`);
+        toast('Réception supprimée');
+        await chargerHistorique();
+      });
+    })();
+  </script>
+</Base>
