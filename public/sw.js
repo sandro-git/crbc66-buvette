@@ -4,12 +4,13 @@
 // - Requêtes Supabase (autre domaine) : jamais interceptées.
 // Incrémenter VERSION force le renouvellement du cache.
 
-const VERSION = 'v3';
+const VERSION = 'v4';
 const CACHE = `buvette-${VERSION}`;
 const PAGES = [
   '/',
   '/connexion/',
   '/inventaire/',
+  '/admin/stock/',
   '/admin/inventaires/',
   '/admin/produits/',
   '/admin/equipe/',
