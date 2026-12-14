@@ -38,7 +38,7 @@ Le premier compte créé devient admin actif ; les suivants sont opérateurs ina
 - `supabase/migrations/` : migrations SQL versionnées (tables, fonctions, RLS). `supabase/seed.sql` : données de départ idempotentes.
 - `supabase/tests/` : tests RLS (bloc DO qui se termine par une exception « BILAN RLS : X/X OK », rien n'est conservé).
 - `src/lib/` : `supabase.ts` (client), `session.ts` (profil, garde de rôle, catalogue avec cache local),
-  `file-attente.ts` (IndexedDB + renvoi), `dictee.ts` (analyse du texte dicté, pure), `vocal.ts` (Web Speech API), `csv.ts`, `format.ts`, `ui.ts`.
+  `file-attente.ts` (IndexedDB + renvoi), `dictee.ts` (analyse de texte dicté, pure, **non branchée** : dictée retirée de l'interface), `csv.ts`, `format.ts`, `ui.ts`.
 - `src/pages/` : `connexion`, `inventaire`, `admin/inventaires` (historique + comparaison), `admin/produits`, `admin/equipe`.
 - `public/sw.js` : service worker fait main (HTML réseau d'abord, `/_astro/` cache d'abord). Incrémenter `VERSION` si la liste des pages change.
 
@@ -47,7 +47,7 @@ Le premier compte créé devient admin actif ; les suivants sont opérateurs ina
 - Les inventaires ne se modifient pas : correction = nouvel inventaire (l'admin peut supprimer l'ancien).
 - Écriture via `enregistrer_inventaire()` (SECURITY INVOKER, atomique, idempotente grâce à `client_uuid`).
 - Hors ligne : chaque saisie est écrite en IndexedDB avant l'envoi, retirée après confirmation serveur. Relance au retour réseau, au retour sur l'app et toutes les 30 s. Pas de Background Sync (absent d'iOS).
-- Dictée : voie principale = micro du clavier dans le champ texte ; bouton Web Speech en bonus. Le texte est toujours validé à l'écran (champs surlignés + récapitulatif).
+- Dictée : **retirée de l'interface le 14/12/2026** à la demande de Sandro (reconnaissance jugée mauvaise : « coca » non reconnu, « coca zéro » confondu avec « coca »). `src/lib/dictee.ts` et ses tests sont conservés pour une reprise éventuelle ; `vocal.ts` (Web Speech) supprimé. Ne pas la réactiver sans accord.
 - `role_courant()` est SECURITY DEFINER exécutable par `authenticated` : voulu (elle ne renvoie que le rôle de l'appelant). L'avertissement du linter Supabase est accepté.
 
 ## Commandes
@@ -62,7 +62,7 @@ npm run build    # astro check + build statique dans dist/
 
 ## Feuille de route
 
-1. Besoin 1 (MVP) : inventaire, dictée, hors ligne, historique, comparaison, export CSV. ← fait
+1. Besoin 1 (MVP) : inventaire, hors ligne, historique, comparaison, export CSV. ← fait (dictée retirée)
 2. Besoin 2 : achats/réceptions, calendrier des matchs, consommation par période, suggestion de commande (règle simple, calcul affiché).
 3. Besoin 3 : déclarants + PIN 6 chiffres haché, page `/don` via QR, RPC `declarer_don()` avec limite de débit, tableau de bord des dons.
 
