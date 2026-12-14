@@ -16,7 +16,7 @@ npm run dev
 2. Créer ton compte : Authentication › Users › Add user › email + mot de passe, cocher « Auto Confirm User ».
    Le premier compte devient automatiquement admin.
 3. **Netlify** : Add new project › Import from GitHub › `crbc66-buvette`. Les réglages de build sont lus dans `netlify.toml`.
-   Variables d'environnement : `PUBLIC_SUPABASE_URL` et `PUBLIC_SUPABASE_PUBLISHABLE_KEY` (valeurs dans `.env.example`).
+   Aucune variable obligatoire : l'URL et la clé publishable Supabase ont une valeur par défaut dans `src/lib/supabase.ts`.
 4. Supabase › Authentication › URL Configuration : mettre l'URL Netlify dans « Site URL ».
 
 ## Base de données
