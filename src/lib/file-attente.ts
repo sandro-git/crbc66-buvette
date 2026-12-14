@@ -1,7 +1,7 @@
 import { supabase, estErreurReseau } from './supabase';
-import type { InventaireEnAttente } from './types';
+import type { EnAttente, InventaireEnAttente, ReceptionEnAttente } from './types';
 
-// File d'attente locale (IndexedDB) : chaque inventaire y est écrit AVANT l'envoi,
+// File d'attente locale (IndexedDB) : chaque saisie (inventaire, réception) y est écrite AVANT l'envoi,
 // puis retiré seulement quand le serveur a confirmé. Rien n'est perdu si le réseau coupe.
 
 const BASE = 'crbc66-buvette';
@@ -35,10 +35,10 @@ async function transaction<T>(mode: IDBTransactionMode, action: (store: IDBObjec
   });
 }
 
-export const listerEnAttente = (): Promise<InventaireEnAttente[]> =>
-  transaction('readonly', (s) => s.getAll() as IDBRequest<InventaireEnAttente[]>);
+export const listerEnAttente = (): Promise<EnAttente[]> =>
+  transaction('readonly', (s) => s.getAll() as IDBRequest<EnAttente[]>);
 
-async function enregistrerLocal(item: InventaireEnAttente): Promise<void> {
+async function enregistrerLocal(item: EnAttente): Promise<void> {
   await transaction('readwrite', (s) => s.put(item));
   window.dispatchEvent(new CustomEvent(EVENEMENT));
 }
@@ -54,16 +54,31 @@ export function surMiseAJour(callback: () => void): void {
 
 export type ResultatEnvoi = 'envoye' | 'en_attente' | 'erreur';
 
-async function envoyer(item: InventaireEnAttente): Promise<ResultatEnvoi> {
-  try {
-    const { error } = await supabase.rpc('enregistrer_inventaire', {
+/** Appel RPC correspondant au type de saisie */
+function appelRpc(item: EnAttente) {
+  if (item.type === 'reception') {
+    return supabase.rpc('enregistrer_reception', {
       p_client_uuid: item.client_uuid,
       p_lieu_id: item.lieu_id,
       p_lignes: item.lignes,
-      p_compte_le: item.compte_le,
-      p_texte_dicte: item.texte_dicte,
+      p_recu_le: item.recu_le,
+      p_fournisseur: item.fournisseur,
       p_note: item.note,
     });
+  }
+  return supabase.rpc('enregistrer_inventaire', {
+    p_client_uuid: item.client_uuid,
+    p_lieu_id: item.lieu_id,
+    p_lignes: item.lignes,
+    p_compte_le: item.compte_le,
+    p_texte_dicte: item.texte_dicte,
+    p_note: item.note,
+  });
+}
+
+async function envoyer(item: EnAttente): Promise<ResultatEnvoi> {
+  try {
+    const { error } = await appelRpc(item);
     if (error) throw error;
     await retirerLocal(item.client_uuid);
     return 'envoye';
@@ -78,19 +93,21 @@ async function envoyer(item: InventaireEnAttente): Promise<ResultatEnvoi> {
   }
 }
 
-/** Ajoute un inventaire à la file puis tente l'envoi immédiat */
-export async function soumettreInventaire(
-  item: Omit<InventaireEnAttente, 'client_uuid' | 'tentatives' | 'derniere_erreur'>,
-): Promise<ResultatEnvoi> {
-  const complet: InventaireEnAttente = {
-    ...item,
-    client_uuid: crypto.randomUUID(),
-    tentatives: 0,
-    derniere_erreur: null,
-  };
-  await enregistrerLocal(complet);
-  return envoyer(complet);
+async function soumettre(item: EnAttente): Promise<ResultatEnvoi> {
+  await enregistrerLocal(item);
+  return envoyer(item);
 }
+
+type Nouveau<T> = Omit<T, 'client_uuid' | 'tentatives' | 'derniere_erreur' | 'type'>;
+const champsInitiaux = () => ({ client_uuid: crypto.randomUUID(), tentatives: 0, derniere_erreur: null });
+
+/** Ajoute un inventaire à la file puis tente l'envoi immédiat */
+export const soumettreInventaire = (item: Nouveau<InventaireEnAttente>): Promise<ResultatEnvoi> =>
+  soumettre({ ...item, ...champsInitiaux(), type: 'inventaire' });
+
+/** Ajoute une réception à la file puis tente l'envoi immédiat */
+export const soumettreReception = (item: Nouveau<ReceptionEnAttente>): Promise<ResultatEnvoi> =>
+  soumettre({ ...item, ...champsInitiaux(), type: 'reception' });
 
 let envoiEnCours = false;
 

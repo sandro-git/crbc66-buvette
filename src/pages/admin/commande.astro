@@ -1,0 +1,273 @@
+---
+import Base from '../../layouts/Base.astro';
+---
+
+<Base titre="Commande">
+  <h1 class="mb-1 text-2xl font-bold">Consommation et commande</h1>
+  <p class="mb-4 text-sm text-slate-500">
+    Consommation = stock début + réceptions − stock fin. Commande = moyenne par match × matchs prévus + stock de sécurité − stock actuel.
+  </p>
+
+  <section class="carte mb-4 space-y-3">
+    <div class="grid grid-cols-2 gap-3">
+      <label class="block">
+        <span class="mb-1 block text-sm font-medium">Inventaire de début</span>
+        <select id="debut" class="champ"></select>
+      </label>
+      <label class="block">
+        <span class="mb-1 block text-sm font-medium">Inventaire de fin</span>
+        <select id="fin" class="champ"></select>
+      </label>
+      <label class="block">
+        <span class="mb-1 block text-sm font-medium">Matchs joués dans la période</span>
+        <input id="matchs-periode" type="number" inputmode="numeric" min="0" step="1" class="champ text-center" />
+      </label>
+      <label class="block">
+        <span class="mb-1 block text-sm font-medium">Matchs prévus à préparer</span>
+        <input id="matchs-prevus" type="number" inputmode="numeric" min="0" step="1" class="champ text-center" />
+      </label>
+    </div>
+    <p id="aide-matchs" class="text-xs text-slate-500"></p>
+  </section>
+
+  <section id="resume" hidden class="carte mb-4 grid grid-cols-2 gap-3 text-center"></section>
+  <div id="liste" class="space-y-3"><p class="py-10 text-center text-slate-500">Chargement…</p></div>
+
+  <div class="mt-4 grid grid-cols-2 gap-2">
+    <button id="csv-commande" class="btn-primaire" hidden>CSV de la commande</button>
+    <button id="csv-conso" class="btn-secondaire" hidden>CSV consommation</button>
+  </div>
+
+  <script>
+    import { exigerRole, chargerCatalogue } from '../../lib/session';
+    import { supabase } from '../../lib/supabase';
+    import { consommationPeriode, matchsEntre, stockActuel, suggererCommande, type ReceptionStock } from '../../lib/commande';
+    import type { InventaireStock } from '../../lib/stock';
+    import { echapper, formatDateHeure, formatEuros, formatNombre } from '../../lib/format';
+    import { nombreCsv, telechargerCsv, versCsv } from '../../lib/csv';
+    import { messageErreur } from '../../lib/ui';
+    import type { Catalogue } from '../../lib/types';
+
+    interface Inv extends InventaireStock {
+      id: string;
+    }
+    interface Cal {
+      date_weekend: string;
+      nb_matchs_domicile: number;
+    }
+
+    let catalogue: Catalogue;
+    let inventaires: Inv[] = []; // du plus récent au plus ancien
+    let receptions: ReceptionStock[] = [];
+    let calendrier: Cal[] = [];
+
+    const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+    const jourLocal = (iso: string) => new Date(iso).toLocaleDateString('sv-SE'); // AAAA-MM-JJ
+    const dateFr = (jour: string) => new Date(`${jour}T12:00:00`).toLocaleDateString('fr-FR');
+    const nb = (v: number | null) => (v === null ? '—' : formatNombre(v));
+
+    /** Pré-remplit les matchs depuis le calendrier (modifiable à la main) */
+    function preRemplirMatchs() {
+      const debut = inventaires.find((i) => i.id === el<HTMLSelectElement>('debut').value);
+      const fin = inventaires.find((i) => i.id === el<HTMLSelectElement>('fin').value);
+      const aide: string[] = [];
+      if (debut && fin) {
+        const du = jourLocal(debut.compte_le);
+        const au = jourLocal(fin.compte_le);
+        el<HTMLInputElement>('matchs-periode').value = String(matchsEntre(calendrier, du, au));
+        const comptes = calendrier.filter((c) => c.date_weekend >= du && c.date_weekend <= au);
+        aide.push(
+          comptes.length
+            ? `Période : ${comptes.map((c) => `${dateFr(c.date_weekend)} (${c.nb_matchs_domicile})`).join(', ')}.`
+            : 'Période : aucun week-end dans le calendrier, saisis le nombre de matchs.',
+        );
+      }
+      const prochain = calendrier.find((c) => c.date_weekend >= new Date().toLocaleDateString('sv-SE'));
+      el<HTMLInputElement>('matchs-prevus').value = String(prochain?.nb_matchs_domicile ?? 0);
+      aide.push(prochain ? `Prochain week-end : ${dateFr(prochain.date_weekend)}.` : 'Aucun week-end à venir dans le calendrier.');
+      aide.push('Corrige les nombres si un inventaire a été fait après les matchs du jour.');
+      el('aide-matchs').textContent = aide.join(' ');
+    }
+
+    function calculer() {
+      const debut = inventaires.find((i) => i.id === el<HTMLSelectElement>('debut').value);
+      const fin = inventaires.find((i) => i.id === el<HTMLSelectElement>('fin').value);
+      const liste = el('liste');
+      if (!debut || !fin || Date.parse(debut.compte_le) >= Date.parse(fin.compte_le)) {
+        liste.innerHTML = '<p class="carte text-amber-800">Choisis un inventaire de début antérieur à celui de fin.</p>';
+        el('resume').hidden = true;
+        return;
+      }
+      const matchsPeriode = Number(el<HTMLInputElement>('matchs-periode').value || 0);
+      const matchsPrevus = Number(el<HTMLInputElement>('matchs-prevus').value || 0);
+      const ids = catalogue.produits.map((p) => p.id);
+      const conso = consommationPeriode(debut, fin, receptions, ids);
+      const stocks = stockActuel(inventaires, receptions, ids);
+
+      const lignes = catalogue.produits.map((p) => {
+        const c = conso.get(p.id)!;
+        const s = stocks.get(p.id)!;
+        const sug = suggererCommande({
+          consommation: c.consommation,
+          matchsPeriode,
+          matchsPrevus,
+          stockSecurite: p.stock_securite,
+          stock: s.stock,
+        });
+        return { p, famille: catalogue.familles.find((f) => f.id === p.famille_id)?.libelle ?? '', c, s, sug };
+      });
+
+      // Résumé : valeur consommée (= ventes estimées tant que les dons ne sont pas saisis)
+      const consoOk = lignes.filter((l) => l.c.statut === 'ok');
+      const valAchat = consoOk.reduce((t, l) => t + (l.c.consommation ?? 0) * l.p.prix_achat, 0);
+      const valVente = consoOk.reduce((t, l) => t + (l.c.consommation ?? 0) * l.p.prix_vente, 0);
+      const aCommander = lignes.filter((l) => (l.sug.commande ?? 0) > 0);
+      const coutCommande = aCommander.reduce((t, l) => t + (l.sug.commande ?? 0) * l.p.prix_achat, 0);
+      el('resume').hidden = false;
+      el('resume').innerHTML = `
+        <div><p class="text-xs text-slate-500">Consommé (prix d'achat)</p><p class="text-lg font-bold">${formatEuros(valAchat)}</p></div>
+        <div><p class="text-xs text-slate-500">Ventes estimées (prix de vente)</p><p class="text-lg font-bold">${formatEuros(valVente)}</p></div>
+        <div><p class="text-xs text-slate-500">Produits à commander</p><p class="text-lg font-bold">${aCommander.length}</p></div>
+        <div><p class="text-xs text-slate-500">Coût estimé de la commande</p><p class="text-lg font-bold">${formatEuros(coutCommande)}</p></div>`;
+
+      liste.innerHTML = catalogue.familles
+        .map((f) => {
+          const lf = lignes.filter((l) => l.p.famille_id === f.id);
+          if (!lf.length) return '';
+          return `
+            <section class="carte">
+              <h2 class="mb-2 text-lg font-bold">${echapper(f.libelle)}</h2>
+              <ul class="divide-y">${lf
+                .map(({ p, c, s, sug }) => {
+                  let detail: string;
+                  if (c.statut === 'non_compte') {
+                    detail = '<span class="text-amber-800">Pas compté dans l’un des deux inventaires : pas de calcul.</span>';
+                  } else if (c.statut === 'incoherent') {
+                    detail = `<span class="text-red-700">Consommation négative (${nb(c.stockDebut)} + ${nb(c.achats)} − ${nb(c.stockFin)} = ${nb(c.consommation)}) : réception oubliée ou erreur de comptage ?</span>`;
+                  } else if (sug.moyenneParMatch === null) {
+                    detail = `Consommé ${nb(c.consommation)} (${nb(c.stockDebut)} + ${nb(c.achats)} − ${nb(c.stockFin)}). ${
+                      s.stock === null ? 'Stock actuel inconnu.' : 'Aucun match dans la période : pas de moyenne.'
+                    }`;
+                  } else {
+                    detail = `Consommé ${nb(c.consommation)} (${nb(c.stockDebut)} + ${nb(c.achats)} − ${nb(c.stockFin)}) ÷ ${matchsPeriode} match(s) = <strong>${nb(sug.moyenneParMatch)}/match</strong>.
+                      Besoin ${nb(sug.moyenneParMatch)} × ${matchsPrevus} + sécurité ${nb(p.stock_securite)} = ${nb(sug.besoin)} ;
+                      stock actuel ${nb(s.stock)}${s.achatsDepuis ? ` (dont ${nb(s.achatsDepuis)} reçus depuis le dernier comptage)` : ''}.`;
+                  }
+                  const commande = sug.commande;
+                  return `
+                    <li class="py-3">
+                      <div class="flex items-baseline justify-between gap-2">
+                        <span class="font-medium">${echapper(p.nom)}</span>
+                        <span class="shrink-0 text-lg font-bold ${commande ? 'text-club' : 'text-slate-400'}">${commande === null ? '—' : `${commande} ${echapper(p.unite)}`}</span>
+                      </div>
+                      <p class="mt-1 text-xs leading-relaxed text-slate-600">${detail}</p>
+                    </li>`;
+                })
+                .join('')}</ul>
+            </section>`;
+        })
+        .join('');
+
+      // Exports CSV
+      el('csv-commande').hidden = false;
+      el('csv-conso').hidden = false;
+      el('csv-commande').onclick = () =>
+        telechargerCsv(
+          `commande_${new Date().toLocaleDateString('sv-SE')}.csv`,
+          versCsv(
+            ['Famille', 'Produit', 'Unité', 'À commander', 'Prix achat (€)', 'Coût (€)', 'Moyenne/match', 'Matchs prévus', 'Stock sécurité', 'Stock actuel'],
+            aCommander.map((l) => [
+              l.famille,
+              l.p.nom,
+              l.p.unite,
+              l.sug.commande,
+              nombreCsv(l.p.prix_achat),
+              nombreCsv(Math.round((l.sug.commande ?? 0) * l.p.prix_achat * 100) / 100),
+              nombreCsv(l.sug.moyenneParMatch ?? 0),
+              matchsPrevus,
+              nombreCsv(l.p.stock_securite),
+              nombreCsv(l.s.stock ?? 0),
+            ]),
+          ),
+        );
+      el('csv-conso').onclick = () =>
+        telechargerCsv(
+          `consommation_${jourLocal(debut.compte_le)}_${jourLocal(fin.compte_le)}.csv`,
+          versCsv(
+            ['Famille', 'Produit', 'Stock début', 'Réceptions', 'Stock fin', 'Consommation', 'Statut', 'Valeur achat (€)', 'Valeur vente (€)'],
+            lignes.map((l) => [
+              l.famille,
+              l.p.nom,
+              l.c.stockDebut === null ? '' : nombreCsv(l.c.stockDebut),
+              nombreCsv(l.c.achats),
+              l.c.stockFin === null ? '' : nombreCsv(l.c.stockFin),
+              l.c.consommation === null ? '' : nombreCsv(l.c.consommation),
+              { ok: 'OK', non_compte: 'Non compté', incoherent: 'Incohérent' }[l.c.statut],
+              l.c.statut === 'ok' ? nombreCsv(Math.round((l.c.consommation ?? 0) * l.p.prix_achat * 100) / 100) : '',
+              l.c.statut === 'ok' ? nombreCsv(Math.round((l.c.consommation ?? 0) * l.p.prix_vente * 100) / 100) : '',
+            ]),
+          ),
+        );
+    }
+
+    void (async () => {
+      await exigerRole(['admin']);
+      try {
+        catalogue = (await chargerCatalogue()).catalogue;
+        const [inv, rec, cal] = await Promise.all([
+          supabase
+            .from('inventaires')
+            .select('id, compte_le, inventaire_lignes(produit_id, quantite)')
+            .order('compte_le', { ascending: false })
+            .limit(60),
+          supabase
+            .from('receptions')
+            .select('recu_le, reception_lignes(produit_id, quantite)')
+            .order('recu_le', { ascending: false })
+            .limit(300),
+          supabase.from('calendrier').select('date_weekend, nb_matchs_domicile').order('date_weekend'),
+        ]);
+        const erreur = inv.error ?? rec.error ?? cal.error;
+        if (erreur) throw erreur;
+        inventaires = (inv.data ?? []).map((i) => ({
+          id: i.id,
+          compte_le: i.compte_le,
+          lignes: i.inventaire_lignes.map((l) => ({ produit_id: l.produit_id, quantite: Number(l.quantite) })),
+        }));
+        receptions = (rec.data ?? []).map((r) => ({
+          recu_le: r.recu_le,
+          lignes: r.reception_lignes.map((l) => ({ produit_id: l.produit_id, quantite: Number(l.quantite) })),
+        }));
+        calendrier = (cal.data ?? []) as Cal[];
+
+        if (inventaires.length < 2) {
+          el('liste').innerHTML = '<p class="carte">Il faut au moins deux inventaires pour calculer une consommation.</p>';
+          return;
+        }
+
+        // Par défaut : fin = dernier inventaire ; début = le plus ancien des 5 dernières semaines
+        const options = inventaires.map((i) => `<option value="${i.id}">${formatDateHeure(i.compte_le)}</option>`).join('');
+        el<HTMLSelectElement>('debut').innerHTML = options;
+        el<HTMLSelectElement>('fin').innerHTML = options;
+        const fin = inventaires[0]!;
+        const limite = Date.parse(fin.compte_le) - 35 * 24 * 3600 * 1000;
+        const candidats = inventaires.filter((i) => i.id !== fin.id && Date.parse(i.compte_le) >= limite);
+        const debut = candidats[candidats.length - 1] ?? inventaires[1]!;
+        el<HTMLSelectElement>('fin').value = fin.id;
+        el<HTMLSelectElement>('debut').value = debut.id;
+
+        preRemplirMatchs();
+        calculer();
+        for (const id of ['debut', 'fin']) {
+          el(id).addEventListener('change', () => {
+            preRemplirMatchs();
+            calculer();
+          });
+        }
+        for (const id of ['matchs-periode', 'matchs-prevus']) el(id).addEventListener('input', calculer);
+      } catch (err) {
+        el('liste').innerHTML = `<p class="carte text-red-700">${echapper(messageErreur(err))}</p>`;
+      }
+    })();
+  </script>
+</Base>

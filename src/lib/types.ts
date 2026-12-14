@@ -47,14 +47,27 @@ export interface LigneInventaire {
   quantite: number;
 }
 
-/** Inventaire en attente d'envoi (file locale) */
-export interface InventaireEnAttente {
+interface EnAttenteBase {
   client_uuid: string;
   lieu_id: string;
   lignes: LigneInventaire[];
-  compte_le: string;
-  texte_dicte: string | null;
   note: string | null;
   tentatives: number;
   derniere_erreur: string | null;
 }
+
+/** Inventaire en attente d'envoi (file locale). `type` absent = ancienne version = inventaire */
+export interface InventaireEnAttente extends EnAttenteBase {
+  type?: 'inventaire';
+  compte_le: string;
+  texte_dicte: string | null;
+}
+
+/** Réception de marchandise en attente d'envoi */
+export interface ReceptionEnAttente extends EnAttenteBase {
+  type: 'reception';
+  recu_le: string;
+  fournisseur: string | null;
+}
+
+export type EnAttente = InventaireEnAttente | ReceptionEnAttente;
